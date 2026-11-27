@@ -113,7 +113,11 @@ function ProcessingScreen() {
       })
       .catch(() => {
         if (!cancelled) {
-          setAiStatus({ configured: false, textModel: "gemini-2.5-flash", imageModel: "gemini-2.5-flash-image" });
+          setAiStatus({
+            configured: false,
+            textModel: "gemini-2.5-flash",
+            imageModel: "gemini-2.5-flash-image",
+          });
         }
       });
     return () => {
@@ -226,7 +230,9 @@ function ProcessingScreen() {
         corrected: true,
       });
       setCorrectionText("");
-      toast.success("Correction saved. Your original verbatim transcript and voice remain untouched.");
+      toast.success(
+        "Correction saved. Your original verbatim transcript and voice remain untouched.",
+      );
     } catch {
       toast.error("Could not apply correction right now.");
     } finally {
@@ -242,7 +248,11 @@ function ProcessingScreen() {
       setIsRecordingCorrection(false);
       return;
     }
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
       toast.error("Microphone unavailable. You can type your correction below.");
       return;
     }
@@ -260,7 +270,9 @@ function ProcessingScreen() {
       recorder.onstop = () => {
         corrStreamRef.current?.getTracks().forEach((t) => t.stop());
         corrStreamRef.current = null;
-        const actualMime = normalizeAudioMimeType(recorder.mimeType || preferredMime || "audio/webm");
+        const actualMime = normalizeAudioMimeType(
+          recorder.mimeType || preferredMime || "audio/webm",
+        );
         const blob = new Blob(corrChunksRef.current, { type: actualMime });
         corrChunksRef.current = [];
         if (blob.size > 0) {
@@ -291,7 +303,10 @@ function ProcessingScreen() {
           scenePrompt: scene.imagePrompt,
           sceneIndex: i,
         },
-      });
+      }).catch(() => ({
+        ok: false as const,
+        message: "Illustration request failed. Retry this scene when ready.",
+      }));
 
       if (imgRes.ok) {
         const imageBlob = base64ToBlob(imgRes.imageBase64, imgRes.mimeType);
@@ -325,7 +340,9 @@ function ProcessingScreen() {
     await saveDraft(null);
     if (anyFailed) {
       setStage("images-partial");
-      toast.info("Your story and voice are saved. You can retry failed scenes or open as an audio story.");
+      toast.info(
+        "Your story and voice are saved. You can retry failed scenes or open as an audio story.",
+      );
     } else {
       toast.success(`"${working.title}" is ready!`);
       void navigate({ to: "/stories/$storyId/play", params: { storyId: working.id } });
@@ -442,7 +459,7 @@ function ProcessingScreen() {
     setIsSavingAudioOnly(true);
     try {
       const title = audioOnlyTitle.trim() || "Recorded Family Memory";
-      const dur = Math.max(4, draft.durationSec);
+      const dur = draft.durationSec;
       const slice = dur / 4;
       const storyId = `memory-${Date.now()}`;
       const newStory: PersistedPersonalStory = {
@@ -604,12 +621,14 @@ function ProcessingScreen() {
               </span>
             </div>
             <p className="mt-2 font-serif text-base leading-relaxed text-ink">
-              Your voice recording ({formatTimecode(draft.durationSec)}) is saved safely on this device,
-              but <code className="rounded bg-parchment-deep px-1 text-xs">GEMINI_API_KEY</code> is not
+              Your voice recording ({formatTimecode(draft.durationSec)}) is saved safely on this
+              device, but{" "}
+              <code className="rounded bg-parchment-deep px-1 text-xs">GEMINI_API_KEY</code> is not
               configured on the server.
             </p>
             <p className="mt-1.5 text-xs text-muted-foreground">
-              You can save your voice right now as a personal audio story, or try the separate bundled sample story.
+              You can save your voice right now as a personal audio story, or try the separate
+              bundled sample story.
             </p>
 
             <div className="mt-3 space-y-2">
@@ -646,7 +665,8 @@ function ProcessingScreen() {
               Saved recording ready ({formatTimecode(draft.durationSec)})
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Your audio is stored locally and will only be sent for transcription when you tap below.
+              Your audio is stored locally and will only be sent for transcription when you tap
+              below.
             </p>
             <button
               type="button"
@@ -659,7 +679,9 @@ function ProcessingScreen() {
           </section>
         )}
 
-        {(stage === "transcribing" || stage === "planning-scenes" || stage === "generating-images") && (
+        {(stage === "transcribing" ||
+          stage === "planning-scenes" ||
+          stage === "generating-images") && (
           <section className="storybook-card mt-5 w-full rounded-2xl p-4 text-left">
             <p className="font-serif text-lg font-semibold text-ink">
               {stage === "transcribing"
@@ -757,14 +779,20 @@ function ProcessingScreen() {
                 onClick={() => setShowVerbatim((v) => !v)}
                 className="mt-2.5 inline-flex items-center gap-1 text-xs font-medium text-forest hover:underline"
               >
-                {showVerbatim ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                {showVerbatim ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
                 <span>{showVerbatim ? "Hide" : "View"} verbatim original transcript</span>
               </button>
 
               {showVerbatim && (
                 <div className="mt-2 space-y-2 rounded-xl border border-border/70 bg-parchment/85 p-3 text-xs text-ink">
                   <div>
-                    <p className="font-semibold text-muted-foreground">Verbatim Original (untouched)</p>
+                    <p className="font-semibold text-muted-foreground">
+                      Verbatim Original (untouched)
+                    </p>
                     <p className="mt-0.5 leading-relaxed">{draft.verbatimTranscript}</p>
                   </div>
                   {draft.corrected && draft.approvedTranscript && (
@@ -793,14 +821,20 @@ function ProcessingScreen() {
                   type="button"
                   onClick={() => void toggleVoiceCorrection()}
                   disabled={isApplyingCorrection}
-                  aria-label={isRecordingCorrection ? "Stop voice correction" : "Record voice correction"}
+                  aria-label={
+                    isRecordingCorrection ? "Stop voice correction" : "Record voice correction"
+                  }
                   className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-colors ${
                     isRecordingCorrection
                       ? "border-terracotta bg-terracotta text-primary-foreground"
                       : "border-border bg-parchment text-forest hover:bg-parchment-deep"
                   }`}
                 >
-                  {isRecordingCorrection ? <Square className="h-3.5 w-3.5 fill-current" /> : <Mic className="h-4 w-4" />}
+                  {isRecordingCorrection ? (
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                  ) : (
+                    <Mic className="h-4 w-4" />
+                  )}
                 </button>
                 <button
                   type="button"
@@ -846,7 +880,8 @@ function ProcessingScreen() {
               “{createdStory.title}” saved
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Some scene illustrations could not be painted. Retry only failed scenes below, or play now with audio-story fallback.
+              Some scene illustrations could not be painted. Retry only failed scenes below, or play
+              now with audio-story fallback.
             </p>
 
             <div className="mt-3 space-y-2">
@@ -856,7 +891,9 @@ function ProcessingScreen() {
                   className="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-parchment/80 px-3 py-2 text-xs"
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-ink">Scene {idx + 1}: {scene.caption}</p>
+                    <p className="truncate font-medium text-ink">
+                      Scene {idx + 1}: {scene.caption}
+                    </p>
                     <p className="text-[11px] text-muted-foreground">
                       {scene.imageStatus === "ready"
                         ? "Illustration ready"
@@ -870,7 +907,9 @@ function ProcessingScreen() {
                       disabled={retryingSceneId !== null}
                       className="inline-flex shrink-0 items-center gap-1 rounded-full bg-forest px-3 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-45"
                     >
-                      <RefreshCw className={`h-3 w-3 ${retryingSceneId === scene.id ? "animate-spin" : ""}`} />
+                      <RefreshCw
+                        className={`h-3 w-3 ${retryingSceneId === scene.id ? "animate-spin" : ""}`}
+                      />
                       <span>Retry</span>
                     </button>
                   )}

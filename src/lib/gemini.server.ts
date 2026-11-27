@@ -26,7 +26,9 @@ export interface GeminiRuntimeConfig {
   apiBase: string;
 }
 
-export function readGeminiConfig(env: Record<string, string | undefined> = process.env): GeminiRuntimeConfig {
+export function readGeminiConfig(
+  env: Record<string, string | undefined> = process.env,
+): GeminiRuntimeConfig {
   const rawKey = env["GEMINI_API_KEY"]?.trim() ?? "";
   const textModel = env["GEMINI_MODEL"]?.trim() || DEFAULT_TEXT_MODEL;
   const imageModel = env["GEMINI_IMAGE_MODEL"]?.trim() || DEFAULT_IMAGE_MODEL;
@@ -41,7 +43,9 @@ export function readGeminiConfig(env: Record<string, string | undefined> = proce
   };
 }
 
-export function getGeminiStatus(env: Record<string, string | undefined> = process.env): AiStatusResult {
+export function getGeminiStatus(
+  env: Record<string, string | undefined> = process.env,
+): AiStatusResult {
   const cfg = readGeminiConfig(env);
   return {
     configured: Boolean(cfg.apiKey),
@@ -72,6 +76,7 @@ function extractJsonString(rawText: string): string {
 
 interface GeminiCandidatePart {
   text?: string;
+  thought?: boolean;
   inlineData?: { mimeType?: string; data?: string };
   inline_data?: { mime_type?: string; data?: string };
 }
@@ -110,7 +115,11 @@ async function postGenerateContent(
     });
 
     if (res.status >= 300 && res.status < 400) {
-      return { ok: false, code: "UPSTREAM_ERROR", message: "Unexpected redirect from AI provider." };
+      return {
+        ok: false,
+        code: "UPSTREAM_ERROR",
+        message: "Unexpected redirect from AI provider.",
+      };
     }
 
     if (!res.ok) {
@@ -119,7 +128,11 @@ async function postGenerateContent(
         return { ok: false, code: "UPSTREAM_ERROR", message: "AI provider rejected credentials." };
       }
       if (safeStatus === 429) {
-        return { ok: false, code: "UPSTREAM_ERROR", message: "AI provider rate limit reached. Please try again shortly." };
+        return {
+          ok: false,
+          code: "UPSTREAM_ERROR",
+          message: "AI provider rate limit reached. Please try again shortly.",
+        };
       }
       return {
         ok: false,
@@ -128,11 +141,22 @@ async function postGenerateContent(
       };
     }
 
-    const payload = (await res.json()) as GeminiResponseBody;
-    return { ok: true, payload };
+    const payload: unknown = await res.json().catch(() => null);
+    if (!payload || typeof payload !== "object") {
+      return {
+        ok: false,
+        code: "INVALID_RESPONSE",
+        message: "AI provider returned an unreadable response.",
+      };
+    }
+    return { ok: true, payload: payload as GeminiResponseBody };
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
-      return { ok: false, code: "UPSTREAM_TIMEOUT", message: "AI request timed out. Please try again." };
+      return {
+        ok: false,
+        code: "UPSTREAM_TIMEOUT",
+        message: "AI request timed out. Please try again.",
+      };
     }
     return { ok: false, code: "UPSTREAM_ERROR", message: "Could not reach AI provider." };
   } finally {
@@ -144,23 +168,30 @@ function readFirstTextPart(payload: GeminiResponseBody): string | null {
   const parts = payload.candidates?.[0]?.content?.parts;
   if (!Array.isArray(parts)) return null;
   const joined = parts
-    .map((p) => (typeof p.text === "string" ? p.text : ""))
+    .map((p) => (p && !p.thought && typeof p.text === "string" ? p.text : ""))
     .join("\n")
     .trim();
   return joined.length > 0 ? joined : null;
 }
 
-function readFirstImagePart(payload: GeminiResponseBody): { mimeType: string; data: string } | null {
+function readFirstImagePart(
+  payload: GeminiResponseBody,
+): { mimeType: string; data: string } | null {
   const parts = payload.candidates?.[0]?.content?.parts;
   if (!Array.isArray(parts)) return null;
   for (const part of parts) {
-    const camel = part.inlineData;
-    if (camel?.data && camel.mimeType?.startsWith("image/")) {
-      return { mimeType: camel.mimeType, data: camel.data };
-    }
-    const snake = part.inline_data;
-    if (snake?.data && snake.mime_type?.startsWith("image/")) {
-      return { mimeType: snake.mime_type, data: snake.data };
+    const data = part?.inlineData?.data ?? part?.inline_data?.data;
+    const mimeType = part?.inlineData?.mimeType ?? part?.inline_data?.mime_type;
+    if (
+      typeof mimeType === "string" &&
+      /^(image\/(png|jpeg|webp))$/.test(mimeType) &&
+      typeof data === "string" &&
+      data.length > 0 &&
+      data.length <= 16 * 1024 * 1024 &&
+      data.length % 4 === 0 &&
+      /^[A-Za-z0-9+/]+={0,2}$/.test(data)
+    ) {
+      return { mimeType, data };
     }
   }
   return null;
@@ -181,7 +212,11 @@ export async function runTranscribeMemory(
     return { ok: false, code: "INVALID_AUDIO", message: "Audio payload is empty." };
   }
   if (input.audioBase64.length > MAX_AUDIO_BASE64_CHARS) {
-    return { ok: false, code: "PAYLOAD_TOO_LARGE", message: "Audio recording exceeds the 12 MB limit." };
+    return {
+      ok: false,
+      code: "PAYLOAD_TOO_LARGE",
+      message: "Audio recording exceeds the 12 MB limit.",
+    };
   }
 
   const prompt = [
@@ -209,8 +244,8 @@ export async function runTranscribeMemory(
           parts: [
             { text: prompt },
             {
-              inline_data: {
-                mime_type: input.mimeType,
+              inlineData: {
+                mimeType: input.mimeType,
                 data: input.audioBase64,
               },
             },
@@ -229,17 +264,29 @@ export async function runTranscribeMemory(
   if (!result.ok) return result;
   const text = readFirstTextPart(result.payload);
   if (!text) {
-    return { ok: false, code: "INVALID_RESPONSE", message: "AI returned an empty transcription response." };
+    return {
+      ok: false,
+      code: "INVALID_RESPONSE",
+      message: "AI returned an empty transcription response.",
+    };
   }
 
   try {
     const parsed = transcriptionPayloadSchema.safeParse(JSON.parse(extractJsonString(text)));
     if (!parsed.success) {
-      return { ok: false, code: "INVALID_RESPONSE", message: "AI transcription response could not be validated." };
+      return {
+        ok: false,
+        code: "INVALID_RESPONSE",
+        message: "AI transcription response could not be validated.",
+      };
     }
     return { ok: true, data: parsed.data };
   } catch {
-    return { ok: false, code: "INVALID_RESPONSE", message: "AI transcription response was not valid JSON." };
+    return {
+      ok: false,
+      code: "INVALID_RESPONSE",
+      message: "AI transcription response was not valid JSON.",
+    };
   }
 }
 
@@ -258,7 +305,11 @@ export async function runApplyCorrection(
 ): Promise<CorrectionResult> {
   if (!cfg.apiKey) return notConfiguredError();
   if (input.correctionAudioBase64 && input.correctionAudioBase64.length > MAX_AUDIO_BASE64_CHARS) {
-    return { ok: false, code: "PAYLOAD_TOO_LARGE", message: "Correction audio exceeds the 12 MB limit." };
+    return {
+      ok: false,
+      code: "PAYLOAD_TOO_LARGE",
+      message: "Correction audio exceeds the 12 MB limit.",
+    };
   }
 
   const prompt = [
@@ -266,7 +317,9 @@ export async function runApplyCorrection(
     `Language hint: ${input.languageHint}.`,
     `Verbatim original transcript (reference only, never invent new facts): ${input.verbatimTranscript}`,
     `Current approved text: ${input.currentApprovedText}`,
-    input.correctionText ? `Typed correction from speaker/helper: ${input.correctionText}` : "A spoken audio correction is attached.",
+    input.correctionText
+      ? `Typed correction from speaker/helper: ${input.correctionText}`
+      : "A spoken audio correction is attached.",
     `Existing segments JSON: ${JSON.stringify(input.segments)}`,
     "STRICT RULES:",
     "1. Apply ONLY the explicit correction requested by the user. Do not invent or substitute unrelated details.",
@@ -278,8 +331,8 @@ export async function runApplyCorrection(
   const parts: Array<Record<string, unknown>> = [{ text: prompt }];
   if (input.correctionAudioBase64 && input.correctionMimeType) {
     parts.push({
-      inline_data: {
-        mime_type: input.correctionMimeType,
+      inlineData: {
+        mimeType: input.correctionMimeType,
         data: input.correctionAudioBase64,
       },
     });
@@ -302,17 +355,29 @@ export async function runApplyCorrection(
   if (!result.ok) return result;
   const text = readFirstTextPart(result.payload);
   if (!text) {
-    return { ok: false, code: "INVALID_RESPONSE", message: "AI returned an empty correction response." };
+    return {
+      ok: false,
+      code: "INVALID_RESPONSE",
+      message: "AI returned an empty correction response.",
+    };
   }
 
   try {
     const parsed = correctionPayloadSchema.safeParse(JSON.parse(extractJsonString(text)));
     if (!parsed.success) {
-      return { ok: false, code: "INVALID_RESPONSE", message: "AI correction response could not be validated." };
+      return {
+        ok: false,
+        code: "INVALID_RESPONSE",
+        message: "AI correction response could not be validated.",
+      };
     }
     return { ok: true, data: parsed.data };
   } catch {
-    return { ok: false, code: "INVALID_RESPONSE", message: "AI correction response was not valid JSON." };
+    return {
+      ok: false,
+      code: "INVALID_RESPONSE",
+      message: "AI correction response was not valid JSON.",
+    };
   }
 }
 
@@ -371,7 +436,11 @@ export async function runGenerateStoryScenes(
   try {
     const parsed = scenePlanPayloadSchema.safeParse(JSON.parse(extractJsonString(text)));
     if (!parsed.success) {
-      return { ok: false, code: "INVALID_RESPONSE", message: "AI scene plan did not return 4 valid scenes." };
+      return {
+        ok: false,
+        code: "INVALID_RESPONSE",
+        message: "AI scene plan did not return 4 valid scenes.",
+      };
     }
     return {
       ok: true,

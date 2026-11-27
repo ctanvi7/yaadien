@@ -92,9 +92,16 @@ function runTx<T>(
         const tx = db.transaction(storeName, mode);
         const store = tx.objectStore(storeName);
         const req = fn(store);
-        req.onsuccess = () => resolve(req.result);
+
         req.onerror = () => reject(req.error ?? new Error("IndexedDB request failed."));
-        tx.oncomplete = () => db.close();
+        tx.oncomplete = () => {
+          db.close();
+          resolve(req.result);
+        };
+        tx.onabort = () => {
+          db.close();
+          reject(tx.error ?? new Error("IndexedDB transaction aborted."));
+        };
         tx.onerror = () => {
           db.close();
           reject(tx.error ?? new Error("IndexedDB transaction failed."));
@@ -114,10 +121,12 @@ export async function saveDraftMedia(
 export async function loadDraftMedia(): Promise<PersistedDraftRecord | null> {
   if (typeof indexedDB === "undefined") return null;
   try {
-    const result = await runTx<PersistedDraftRecord | undefined>(DRAFTS_STORE, "readonly", (store) =>
-      store.get(CURRENT_DRAFT_KEY),
+    const result = await runTx<PersistedDraftRecord | undefined>(
+      DRAFTS_STORE,
+      "readonly",
+      (store) => store.get(CURRENT_DRAFT_KEY),
     );
-    return result ?? null;
+    return hasAudio(result) ? result : null;
   } catch {
     return null;
   }
@@ -136,13 +145,50 @@ export async function savePersonalStory(story: PersistedPersonalStory): Promise<
   await runTx(STORIES_STORE, "readwrite", (store) => store.put(story));
 }
 
+function hasAudio(record: unknown): record is { audioBlob: Blob; durationSec: number } {
+  if (!record || typeof record !== "object") return false;
+  const { audioBlob, durationSec } = record as { audioBlob?: unknown; durationSec?: unknown };
+  return (
+    audioBlob instanceof Blob &&
+    audioBlob.size > 0 &&
+    typeof durationSec === "number" &&
+    Number.isFinite(durationSec) &&
+    durationSec > 0
+  );
+}
+
+function isPersonalStory(record: unknown): record is PersistedPersonalStory {
+  if (!hasAudio(record)) return false;
+  const story = record as PersistedPersonalStory;
+  return (
+    typeof story.id === "string" &&
+    !!story.id &&
+    typeof story.title === "string" &&
+    typeof story.createdAt === "string" &&
+    Array.isArray(story.tags) &&
+    story.tags.every((tag) => typeof tag === "string") &&
+    Array.isArray(story.scenes) &&
+    story.scenes.length > 0 &&
+    story.scenes.every(
+      (scene) =>
+        scene &&
+        typeof scene.id === "string" &&
+        typeof scene.caption === "string" &&
+        typeof scene.originalCaption === "string" &&
+        Number.isFinite(scene.startSec) &&
+        Number.isFinite(scene.endSec) &&
+        (!scene.imageBlob || scene.imageBlob instanceof Blob),
+    )
+  );
+}
+
 export async function loadPersonalStories(): Promise<PersistedPersonalStory[]> {
   if (typeof indexedDB === "undefined") return [];
   try {
     const all = await runTx<PersistedPersonalStory[]>(STORIES_STORE, "readonly", (store) =>
       store.getAll(),
     );
-    return [...all].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return all.filter(isPersonalStory).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   } catch {
     return [];
   }
@@ -151,10 +197,12 @@ export async function loadPersonalStories(): Promise<PersistedPersonalStory[]> {
 export async function loadPersonalStoryById(id: string): Promise<PersistedPersonalStory | null> {
   if (typeof indexedDB === "undefined") return null;
   try {
-    const item = await runTx<PersistedPersonalStory | undefined>(STORIES_STORE, "readonly", (store) =>
-      store.get(id),
+    const item = await runTx<PersistedPersonalStory | undefined>(
+      STORIES_STORE,
+      "readonly",
+      (store) => store.get(id),
     );
-    return item ?? null;
+    return isPersonalStory(item) ? item : null;
   } catch {
     return null;
   }
@@ -172,12 +220,10 @@ export async function updatePersonalStoryScene(
   patch: Partial<PersistedSceneRecord>,
 ): Promise<PersistedPersonalStory | null> {
   const existing = await loadPersonalStoryById(storyId);
-  if (!existing) return null;
+  if (!existing) throw new Error("The saved story is unavailable.");
   const updated: PersistedPersonalStory = {
     ...existing,
-    scenes: existing.scenes.map((scene) =>
-      scene.id === sceneId ? { ...scene, ...patch } : scene,
-    ),
+    scenes: existing.scenes.map((scene) => (scene.id === sceneId ? { ...scene, ...patch } : scene)),
   };
   await savePersonalStory(updated);
   return updated;
