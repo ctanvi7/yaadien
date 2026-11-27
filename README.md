@@ -88,3 +88,18 @@ docker run --rm --env-file .env -e RUN_LIVE_GEMINI=1 \
   -e GEMINI_PROBE_WAV=/probes/short.wav -e GEMINI_PROBE_BROWSER_AUDIO=/probes/browser.webm \
   -v "$PWD/probes:/probes:ro" yaadein-probe npm test -- src/test/gemini-live.test.ts
 ```
+
+### Illustration quota
+
+Check the Docker service’s configured model with
+`docker compose exec yaadein printenv GEMINI_IMAGE_MODEL`. Check its project
+quota in [Google AI Studio](https://aistudio.google.com/rate-limit). A successful
+model lookup confirms visibility, but image generation uses a separate quota.
+Google does not list a free tier for the default `gemini-2.5-flash-image` model.
+Yaadein does not change the model or enable billing automatically.
+
+Yaadein honors the longer of the HTTP Retry-After value and Gemini RetryInfo.
+A daily or zero quota ends the batch early. The original voice and captions
+remain playable with labeled bundled watercolor artwork for missing scenes.
+Open **Retry unfinished illustrations** from the saved player to retry only
+the selected scene once quota becomes available.

@@ -355,6 +355,7 @@ function ProcessingScreen() {
 
       const imgRes = await generateSceneImageFn({
         data: {
+          storyId: working.id,
           storyTitle: working.title,
           visualGuide: working.visualGuide,
           scenePrompt: scene.imagePrompt,
@@ -391,6 +392,14 @@ function ProcessingScreen() {
           scenes: working.scenes.map((s) => (s.id === scene.id ? { ...s, ...patch } : s)),
         };
         setCreatedStory(working);
+        // Rate limits apply to the model, so skip the remaining scenes in this batch.
+        if (
+          "code" in imgRes &&
+          ["IMAGE_QUOTA_EXHAUSTED", "IMAGE_RATE_LIMITED", "IMAGE_BUSY"].includes(
+            String(imgRes.code),
+          )
+        )
+          break;
       }
     }
 
@@ -497,6 +506,7 @@ function ProcessingScreen() {
       }
       const imgRes = await generateSceneImageFn({
         data: {
+          storyId: createdStory.id,
           storyTitle: createdStory.title,
           visualGuide: createdStory.visualGuide,
           scenePrompt: scene.imagePrompt,
@@ -1072,7 +1082,7 @@ function ProcessingScreen() {
                     <p className="text-[11px] text-muted-foreground">
                       {scene.imageStatus === "ready"
                         ? "Illustration ready"
-                        : scene.imageError || "Audio-story fallback"}
+                        : scene.imageError || "Illustration pending · audio story available"}
                     </p>
                   </div>
                   {scene.imageStatus !== "ready" && scene.imagePrompt && (

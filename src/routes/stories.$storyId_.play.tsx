@@ -14,7 +14,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { StorybookShell } from "@/components/StorybookChrome";
 import { monsoonRain, speakGentleLine, stopSpeaking } from "@/lib/audio-engine";
-import { formatTimecode, type StoryItem } from "@/lib/story-data";
+import { formatTimecode, originalCaptionLanguage, type StoryItem } from "@/lib/story-data";
 import { useStorybook } from "@/lib/storybook-store";
 
 export const Route = createFileRoute("/stories/$storyId_/play")({
@@ -191,11 +191,15 @@ function StoryPlayback({ story }: { story: StoryItem }) {
               className="h-full w-full object-cover"
             />
           ) : (
-            <motion.div
-              key={activeScene.id}
-              className="paper-surface flex h-full items-center justify-center p-10 text-center text-forest"
-            >
-              Audio story · illustration unavailable
+            <motion.div key={activeScene.id} className="paper-surface relative h-full">
+              <img
+                src="/illustrations/storybook-cottage.png"
+                alt=""
+                className="h-full w-full object-cover"
+              />
+              <span className="absolute inset-x-4 top-20 mx-auto w-fit rounded-full bg-parchment px-3 py-1 text-center text-xs font-medium text-forest">
+                Placeholder watercolor · Audio story
+              </span>
             </motion.div>
           )}
         </AnimatePresence>
@@ -253,8 +257,16 @@ function StoryPlayback({ story }: { story: StoryItem }) {
               {showOriginalScript ? activeScene.originalCaption : activeScene.caption}
             </p>
             <span className="mt-1 block text-[10px] tracking-wider uppercase text-parchment/75">
-              Scene {currentSceneIndex + 1} of {story.scenes.length} · Tap for{" "}
-              {showOriginalScript ? settings.translationLanguage : story.language}
+              Scene {currentSceneIndex + 1} of {story.scenes.length}
+              {activeScene.caption !== activeScene.originalCaption && (
+                <>
+                  {" "}
+                  · Tap for{" "}
+                  {showOriginalScript
+                    ? "English"
+                    : originalCaptionLanguage(activeScene.originalCaption, story.language)}
+                </>
+              )}
             </span>
           </button>
         </div>

@@ -1,3 +1,4 @@
+import { readQuotaResponse } from "./gemini-quota";
 import { sniffRecordingMime } from "./audio-utils";
 import { prepareTranscriptReview } from "./transcript-review";
 import {
@@ -121,7 +122,7 @@ interface GeminiResponseBody {
 type ProviderResult = { ok: true; payload: GeminiResponseBody } | AiErrorResult;
 type ProviderAttempt =
   | { ok: true; payload: unknown }
-  | { ok: false; status: number | null; reason: string; retryAfterMs: number };
+  | { ok: false; status: number | null; reason: string; retryAfterMs: number; exhausted?: boolean };
 
 function providerStatus(payload: unknown, fallback: string): string {
   const status = (payload as { error?: { status?: unknown } } | null)?.error?.status;
@@ -155,6 +156,7 @@ async function callProvider(
   let status: number | null = null;
   let headersMs: number | null = null;
   let outcome = "success";
+  let quota: ReturnType<typeof readQuotaResponse> | undefined;
   try {
     const endpoint = phase === "generate" ? ":generateContent" : "";
     const response = await fetchImpl(
@@ -173,14 +175,8 @@ async function callProvider(
     if (controller.signal.aborted) throw new Error("timeout");
     if (!response.ok || !payload || typeof payload !== "object") {
       outcome = response.ok ? "INVALID_RESPONSE" : providerStatus(payload, "HTTP_ERROR");
-      const retryAfter = response.headers.get("retry-after");
-      const retryAfterMs =
-        retryAfter === null
-          ? 0
-          : /^\d+$/.test(retryAfter)
-            ? Number(retryAfter) * 1000
-            : Math.max(0, Date.parse(retryAfter) - Date.now()) || 0;
-      return { ok: false, status, reason: outcome, retryAfterMs };
+      quota = readQuotaResponse(payload, response.headers.get("retry-after"));
+      return { ok: false, status, reason: outcome, ...quota };
     }
     return { ok: true, payload };
   } catch {
@@ -198,6 +194,7 @@ async function callProvider(
       responseHeadersMs: headersMs,
       requestBytes: body === undefined ? 0 : new TextEncoder().encode(body).byteLength,
       outcome,
+      ...(status === 429 ? { quota } : {}),
     });
   }
 }
@@ -310,6 +307,15 @@ async function postGenerateContent(
     if (result.ok) return { ok: true, payload: result.payload as GeminiResponseBody };
 
     const status = result.status;
+    if (image && status === 429 && result.exhausted) {
+      return {
+        ok: false,
+        code: "IMAGE_QUOTA_EXHAUSTED",
+        retryAfterMs: Math.max(60_000, result.retryAfterMs),
+        message:
+          "This Gemini project has no image quota available for the configured model. Check its limits in Google AI Studio. Your audio story is ready to play.",
+      };
+    }
     const rejected = result.reason !== "TIMEOUT" && (status === 429 || status === 503);
     const transientText =
       !image &&
@@ -317,13 +323,18 @@ async function postGenerateContent(
     const delay = Math.max(500 * 2 ** (attempt - 1), result.retryAfterMs);
     // Image retries are limited to explicit rate-limit/unavailable rejections.
     // A lost response or deadline may mean the provider already painted the image.
-    if (
-      (rejected || transientText) &&
-      attempt < (image ? 2 : 3) &&
-      delay + 1000 < deadline - Date.now()
-    ) {
+    if ((rejected || transientText) && attempt < 3 && delay + 1000 < deadline - Date.now()) {
       await new Promise((resolve) => setTimeout(resolve, delay));
       continue;
+    }
+    if (image && status === 429) {
+      const retryAfterMs = Math.max(result.retryAfterMs, delay);
+      return {
+        ok: false,
+        code: "IMAGE_RATE_LIMITED",
+        retryAfterMs,
+        message: `Gemini is temporarily rate limiting illustrations. Try this scene again in about ${Math.ceil(retryAfterMs / 1000)} seconds, or play the audio story now.`,
+      };
     }
     if (result.reason === "TIMEOUT") {
       return {
@@ -713,6 +724,7 @@ export async function runGenerateStoryScenes(
 }
 
 interface SceneImageInput {
+  storyId?: string;
   storyTitle: string;
   visualGuide: string;
   scenePrompt: string;
@@ -720,6 +732,8 @@ interface SceneImageInput {
 }
 
 const inFlightImages = new Map<string, Promise<SceneImageResult>>();
+const storyImageRequests = new Set<string>();
+const imageCooldowns = new Map<string, { until: number; result: AiErrorResult }>();
 
 export async function runGenerateSceneImage(
   input: SceneImageInput,
@@ -736,6 +750,7 @@ export async function runGenerateSceneImage(
         cfg.apiBase,
         cfg.apiKey,
         cfg.imageModel,
+        input.storyId ?? input.storyTitle,
         input.storyTitle,
         input.visualGuide,
         input.scenePrompt,
@@ -748,9 +763,39 @@ export async function runGenerateSceneImage(
   );
   const existing = inFlightImages.get(key);
   if (existing) return existing;
-  const pending = generateSceneImage(input, cfg, fetchImpl).finally(() =>
-    inFlightImages.delete(key),
-  );
+  const storyKey = input.storyId ?? input.storyTitle;
+  const modelKey = `${cfg.apiBase}/${cfg.imageModel}`;
+  const cooldown = imageCooldowns.get(modelKey);
+  if (cooldown && cooldown.until > Date.now()) {
+    return cooldown.result.code === "IMAGE_RATE_LIMITED"
+      ? { ...cooldown.result, retryAfterMs: cooldown.until - Date.now() }
+      : cooldown.result;
+  }
+  if (storyImageRequests.has(storyKey)) {
+    return {
+      ok: false,
+      code: "IMAGE_BUSY",
+      message: "This story already has an illustration in progress. Try again once it finishes.",
+    };
+  }
+  storyImageRequests.add(storyKey);
+  const pending = generateSceneImage(input, cfg, fetchImpl)
+    .then((result) => {
+      if (
+        !result.ok &&
+        (result.code === "IMAGE_QUOTA_EXHAUSTED" || result.code === "IMAGE_RATE_LIMITED")
+      ) {
+        imageCooldowns.set(modelKey, {
+          until: Date.now() + (result.retryAfterMs ?? 60_000),
+          result,
+        });
+      }
+      return result;
+    })
+    .finally(() => {
+      inFlightImages.delete(key);
+      storyImageRequests.delete(storyKey);
+    });
   inFlightImages.set(key, pending);
   return pending;
 }

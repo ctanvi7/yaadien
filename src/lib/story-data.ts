@@ -324,3 +324,17 @@ export function formatTimecode(totalSeconds: number): string {
   const secs = safe % 60;
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
+
+export function originalCaptionLanguage(caption: string, storyLanguage: string): string {
+  const devanagari = /[\u0900-\u097f]/u.test(caption);
+  const kannada = /[\u0c80-\u0cff]/u.test(caption);
+  if (devanagari && kannada) return "original captions";
+  // Older recordings used Kannada as the auto-detect default.
+  if (devanagari)
+    return /^(Kannada|Hindi|Auto Detect|Original speech)$/i.test(storyLanguage)
+      ? "Hindi"
+      : storyLanguage;
+  if (kannada) return "Kannada";
+  if (/^(Auto Detect|Original speech)$/i.test(storyLanguage)) return "original captions";
+  return storyLanguage || "original captions";
+}
