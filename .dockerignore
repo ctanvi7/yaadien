@@ -10,3 +10,6 @@ dist
 .dev.vars
 .wrangler
 *.log
+
+# Local diagnostic recordings
+probes

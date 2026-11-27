@@ -21,6 +21,7 @@ import { speakGentleLine, stopSpeaking } from "@/lib/audio-engine";
 import {
   base64ToBlob,
   blobToBase64,
+  encodeRecordingForTranscription,
   normalizeAudioMimeType,
   pickSupportedAudioMimeType,
 } from "@/lib/audio-utils";
@@ -37,6 +38,7 @@ import {
   type PersistedPersonalStory,
   type PersistedSceneRecord,
 } from "@/lib/media-db";
+import { MAX_TRANSCRIPT_LENGTH, prepareTranscriptReview } from "@/lib/transcript-review";
 import { formatTimecode } from "@/lib/story-data";
 import { useStorybook } from "@/lib/storybook-store";
 
@@ -105,8 +107,12 @@ function ProcessingScreen() {
   const [createdStory, setCreatedStory] = useState<PersistedPersonalStory | null>(null);
   const [retryingSceneId, setRetryingSceneId] = useState<string | null>(null);
   const [audioOnlyTitle, setAudioOnlyTitle] = useState("");
+  const [manualTranscript, setManualTranscript] = useState("");
+  const [savingTranscript, setSavingTranscript] = useState(false);
+  const [transcriptionFailed, setTranscriptionFailed] = useState(false);
   const [isSavingAudioOnly, setIsSavingAudioOnly] = useState(false);
 
+  const activeTranscription = useRef(false);
   const activeGeneration = useRef(false);
   const activeRetry = useRef(false);
   const autoSubmittedRef = useRef(false);
@@ -158,21 +164,23 @@ function ProcessingScreen() {
   }, [recoveryId]);
 
   const runTranscription = useCallback(async () => {
-    if (!draft) return;
+    if (!draft || draft.verbatimTranscript || activeTranscription.current) return;
+    activeTranscription.current = true;
+    setTranscriptionFailed(false);
     setStage("transcribing");
     setErrorMessage(null);
     try {
-      const audioBase64 = await blobToBase64(draft.audioBlob);
+      const encoded = await encodeRecordingForTranscription(draft.audioBlob);
       const res = await transcribeMemoryFn({
         data: {
-          audioBase64,
-          mimeType: draft.mimeType,
+          ...encoded,
           durationSec: draft.durationSec,
           languageHint: draft.detectedLanguage,
         },
       });
       if (!res.ok) {
         setErrorMessage(res.message);
+        setTranscriptionFailed(true);
         setStage("error");
         return;
       }
@@ -189,8 +197,13 @@ function ProcessingScreen() {
       });
       setStage("review");
     } catch {
-      setErrorMessage("Could not transcribe your recording. Please try again.");
+      setErrorMessage(
+        "The automatic transcription could not finish. Your original recording is still saved.",
+      );
+      setTranscriptionFailed(true);
       setStage("error");
+    } finally {
+      activeTranscription.current = false;
     }
   }, [draft, patchDraft]);
 
@@ -204,7 +217,7 @@ function ProcessingScreen() {
       setStage("review");
       return;
     }
-    if (!aiStatus.configured) {
+    if (!(aiStatus.transcriptionConfigured ?? aiStatus.configured)) {
       setStage("ready-to-submit");
       return;
     }
@@ -215,6 +228,23 @@ function ProcessingScreen() {
     }
     setStage("ready-to-submit");
   }, [aiStatus, draft, draftReady, recoveryId, runTranscription, submit]);
+
+  const reviewManualTranscript = async () => {
+    const review = prepareTranscriptReview(manualTranscript);
+    if (!draft || !review || savingTranscript) return;
+    setSavingTranscript(true);
+    try {
+      await patchDraft({ ...review, englishTranslation: "" });
+      setStage("review");
+      setTranscriptionFailed(false);
+    } catch {
+      toast.error(
+        "Could not save the transcript. Your recording and typed text are still available.",
+      );
+    } finally {
+      setSavingTranscript(false);
+    }
+  };
 
   const handleReadAloud = () => {
     if (!draft?.summary) return;
@@ -515,6 +545,7 @@ function ProcessingScreen() {
       const title = audioOnlyTitle.trim() || "Recorded Family Memory";
       const dur = draft.durationSec;
       const slice = dur / 4;
+      const words = (draft.approvedTranscript ?? "").trim().split(/\s+/).filter(Boolean);
       const storyId = `memory-${Date.now()}`;
       const newStory: PersistedPersonalStory = {
         id: storyId,
@@ -540,7 +571,10 @@ function ProcessingScreen() {
           const segments = draft.segments?.filter(
             (segment) => segment.startSec >= startSec && segment.startSec < endSec,
           );
-          const fallback = draft.summary ?? `Audio Story · Part ${idx + 1} of 4`;
+          const excerpt = words
+            .slice(Math.floor((idx * words.length) / 4), Math.floor(((idx + 1) * words.length) / 4))
+            .join(" ");
+          const fallback = excerpt || draft.summary || `Audio Story · Part ${idx + 1} of 4`;
           return {
             id: `scene-${idx + 1}`,
             caption: segments?.map((segment) => segment.text).join(" ") || fallback,
@@ -673,75 +707,83 @@ function ProcessingScreen() {
           </section>
         )}
 
-        {draftReady && draft && aiStatus && !aiStatus.configured && !createdStory && (
-          <section
-            aria-label="AI not configured"
-            className="storybook-card mt-5 w-full rounded-2xl p-4 text-left"
-          >
-            <div className="flex items-center gap-2 text-terracotta">
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              <span className="text-xs font-semibold tracking-wider uppercase">
-                AI not configured
-              </span>
-            </div>
-            <p className="mt-2 font-serif text-base leading-relaxed text-ink">
-              Your voice recording ({formatTimecode(draft.durationSec)}) is saved safely on this
-              device, but{" "}
-              <code className="rounded bg-parchment-deep px-1 text-xs">GEMINI_API_KEY</code> is not
-              configured on the server.
-            </p>
-            <p className="mt-1.5 text-xs text-muted-foreground">
-              You can save your voice right now as a personal audio story, or try the separate
-              bundled sample story.
-            </p>
+        {draftReady &&
+          draft &&
+          aiStatus &&
+          !(aiStatus.transcriptionConfigured ?? aiStatus.configured) &&
+          !createdStory &&
+          !draft.verbatimTranscript && (
+            <section
+              aria-label="AI not configured"
+              className="storybook-card mt-5 w-full rounded-2xl p-4 text-left"
+            >
+              <div className="flex items-center gap-2 text-terracotta">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span className="text-xs font-semibold tracking-wider uppercase">
+                  AI not configured
+                </span>
+              </div>
+              <p className="mt-2 font-serif text-base leading-relaxed text-ink">
+                Your voice recording ({formatTimecode(draft.durationSec)}) is saved safely on this
+                device, but{" "}
+                <code className="rounded bg-parchment-deep px-1 text-xs">GEMINI_API_KEY</code> is
+                not configured on the server.
+              </p>
+              <p className="mt-1.5 text-xs text-muted-foreground">
+                You can save your voice right now as a personal audio story, or try the separate
+                bundled sample story.
+              </p>
 
-            <div className="mt-3 space-y-2">
-              <input
-                type="text"
-                value={audioOnlyTitle}
-                onChange={(e) => setAudioOnlyTitle(e.target.value)}
-                placeholder="Optional title for your audio story"
-                className="w-full rounded-full border border-border bg-parchment px-3.5 py-2 text-xs text-ink placeholder:text-muted-foreground focus:ring-2 focus:ring-sage focus:outline-none"
-              />
+              <div className="mt-3 space-y-2">
+                <input
+                  type="text"
+                  value={audioOnlyTitle}
+                  onChange={(e) => setAudioOnlyTitle(e.target.value)}
+                  placeholder="Optional title for your audio story"
+                  className="w-full rounded-full border border-border bg-parchment px-3.5 py-2 text-xs text-ink placeholder:text-muted-foreground focus:ring-2 focus:ring-sage focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSaveAudioOnlyStory()}
+                  disabled={isSavingAudioOnly}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground hover:bg-forest disabled:opacity-50"
+                >
+                  <span>{isSavingAudioOnly ? "Saving..." : "Save as Personal Audio Story"}</span>
+                </button>
+                <Link
+                  to="/stories/$storyId/play"
+                  params={{ storyId: "paper-boats" }}
+                  className="storybook-pill inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full px-4 text-xs font-medium text-forest"
+                >
+                  <BookOpen className="h-3.5 w-3.5" />
+                  <span>Try Bundled Demo: The Paper Boats</span>
+                </Link>
+              </div>
+            </section>
+          )}
+
+        {draftReady &&
+          draft &&
+          (aiStatus?.transcriptionConfigured ?? aiStatus?.configured) &&
+          stage === "ready-to-submit" && (
+            <section className="storybook-card mt-5 w-full rounded-2xl p-4 text-left">
+              <p className="font-serif text-lg font-semibold text-ink">
+                Saved recording ready ({formatTimecode(draft.durationSec)})
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Your audio is stored locally and will only be sent for transcription when you tap
+                below.
+              </p>
               <button
                 type="button"
-                onClick={() => void handleSaveAudioOnlyStory()}
-                disabled={isSavingAudioOnly}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground hover:bg-forest disabled:opacity-50"
+                onClick={() => void runTranscription()}
+                className="mt-3 inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground hover:bg-forest"
               >
-                <span>{isSavingAudioOnly ? "Saving..." : "Save as Personal Audio Story"}</span>
+                <Sparkles className="h-4 w-4" />
+                <span>Transcribe & Review Memory</span>
               </button>
-              <Link
-                to="/stories/$storyId/play"
-                params={{ storyId: "paper-boats" }}
-                className="storybook-pill inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full px-4 text-xs font-medium text-forest"
-              >
-                <BookOpen className="h-3.5 w-3.5" />
-                <span>Try Bundled Demo: The Paper Boats</span>
-              </Link>
-            </div>
-          </section>
-        )}
-
-        {draftReady && draft && aiStatus?.configured && stage === "ready-to-submit" && (
-          <section className="storybook-card mt-5 w-full rounded-2xl p-4 text-left">
-            <p className="font-serif text-lg font-semibold text-ink">
-              Saved recording ready ({formatTimecode(draft.durationSec)})
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Your audio is stored locally and will only be sent for transcription when you tap
-              below.
-            </p>
-            <button
-              type="button"
-              onClick={() => void runTranscription()}
-              className="mt-3 inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground hover:bg-forest"
-            >
-              <Sparkles className="h-4 w-4" />
-              <span>Transcribe & Review Memory</span>
-            </button>
-          </section>
-        )}
+            </section>
+          )}
 
         {(stage === "transcribing" ||
           stage === "planning-scenes" ||
@@ -773,6 +815,7 @@ function ProcessingScreen() {
               {draft && !recoveryId && (
                 <button
                   type="button"
+                  disabled={savingTranscript}
                   onClick={() =>
                     void (draft.verbatimTranscript ? handleApproveAndCreate() : runTranscription())
                   }
@@ -807,6 +850,51 @@ function ProcessingScreen() {
             </div>
           </section>
         )}
+
+        {draft &&
+          !draft.verbatimTranscript &&
+          !recoveryId &&
+          (transcriptionFailed ||
+            (aiStatus && !(aiStatus.transcriptionConfigured ?? aiStatus.configured))) && (
+            <section
+              className="storybook-card mt-5 w-full rounded-2xl p-4 text-left"
+              aria-label="Manual transcription"
+            >
+              <p className="font-serif text-lg text-forest">
+                Automatic transcription is temporarily unavailable
+              </p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Your original recording is saved. Listen below, then type or use your device’s
+                keyboard dictation to enter the spoken words.
+              </p>
+              <audio
+                className="mt-3 w-full"
+                controls
+                preload="metadata"
+                src={draft.audioUrl}
+                aria-label="Original recording"
+              />
+              <label className="mt-3 block text-xs text-forest" htmlFor="manual-transcript">
+                Transcript
+              </label>
+              <textarea
+                id="manual-transcript"
+                value={manualTranscript}
+                maxLength={MAX_TRANSCRIPT_LENGTH}
+                onChange={(event) => setManualTranscript(event.target.value)}
+                rows={5}
+                className="mt-1 w-full rounded-xl border border-border bg-parchment p-3 text-sm text-ink"
+              />
+              <button
+                type="button"
+                disabled={!manualTranscript.trim() || savingTranscript}
+                onClick={() => void reviewManualTranscript()}
+                className="mt-2 w-full rounded-full bg-sage px-4 py-3 text-sm text-primary-foreground disabled:opacity-50"
+              >
+                Review transcript
+              </button>
+            </section>
+          )}
 
         <AnimatePresence>
           {stage === "review" && draft?.summary && (
@@ -929,12 +1017,20 @@ function ProcessingScreen() {
               <div className="mt-3 flex flex-col gap-2">
                 <button
                   type="button"
-                  onClick={() => void handleApproveAndCreate()}
+                  onClick={() =>
+                    void (aiStatus?.configured
+                      ? handleApproveAndCreate()
+                      : handleSaveAudioOnlyStory())
+                  }
                   disabled={isApplyingCorrection || isRecordingCorrection}
                   className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-forest disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>Yes, that’s right — Create 4 Scenes</span>
+                  <span>
+                    {aiStatus?.configured
+                      ? "Yes, that’s right — Create 4 Scenes"
+                      : "Approve and Save Audio Story"}
+                  </span>
                 </button>
 
                 <Link
