@@ -10,33 +10,155 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ConstellationRouteImport } from './routes/constellation'
+import { Route as ExplorerRouteImport } from './routes/explorer'
+import { Route as ProcessingRouteImport } from './routes/processing'
+import { Route as RecordRouteImport } from './routes/record'
+import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as StoriesIndexRouteImport } from './routes/stories.index'
+import { Route as StoriesStoryIdRouteImport } from './routes/stories.$storyId'
+import { Route as StoriesStoryIdPlayRouteImport } from './routes/stories.$storyId_.play'
+import { Route as StoriesStoryIdThenAndNowRouteImport } from './routes/stories.$storyId_.then-and-now'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ConstellationRoute = ConstellationRouteImport.update({
+  id: '/constellation',
+  path: '/constellation',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ExplorerRoute = ExplorerRouteImport.update({
+  id: '/explorer',
+  path: '/explorer',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProcessingRoute = ProcessingRouteImport.update({
+  id: '/processing',
+  path: '/processing',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RecordRoute = RecordRouteImport.update({
+  id: '/record',
+  path: '/record',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StoriesIndexRoute = StoriesIndexRouteImport.update({
+  id: '/stories/',
+  path: '/stories/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StoriesStoryIdRoute = StoriesStoryIdRouteImport.update({
+  id: '/stories/$storyId',
+  path: '/stories/$storyId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StoriesStoryIdPlayRoute = StoriesStoryIdPlayRouteImport.update({
+  id: '/stories/$storyId_/play',
+  path: '/stories/$storyId/play',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StoriesStoryIdThenAndNowRoute =
+  StoriesStoryIdThenAndNowRouteImport.update({
+    id: '/stories/$storyId_/then-and-now',
+    path: '/stories/$storyId/then-and-now',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/constellation': typeof ConstellationRoute
+  '/explorer': typeof ExplorerRoute
+  '/processing': typeof ProcessingRoute
+  '/record': typeof RecordRoute
+  '/settings': typeof SettingsRoute
+  '/stories/$storyId': typeof StoriesStoryIdRoute
+  '/stories/': typeof StoriesIndexRoute
+  '/stories/$storyId/play': typeof StoriesStoryIdPlayRoute
+  '/stories/$storyId/then-and-now': typeof StoriesStoryIdThenAndNowRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/constellation': typeof ConstellationRoute
+  '/explorer': typeof ExplorerRoute
+  '/processing': typeof ProcessingRoute
+  '/record': typeof RecordRoute
+  '/settings': typeof SettingsRoute
+  '/stories/$storyId': typeof StoriesStoryIdRoute
+  '/stories': typeof StoriesIndexRoute
+  '/stories/$storyId/play': typeof StoriesStoryIdPlayRoute
+  '/stories/$storyId/then-and-now': typeof StoriesStoryIdThenAndNowRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/constellation': typeof ConstellationRoute
+  '/explorer': typeof ExplorerRoute
+  '/processing': typeof ProcessingRoute
+  '/record': typeof RecordRoute
+  '/settings': typeof SettingsRoute
+  '/stories/$storyId': typeof StoriesStoryIdRoute
+  '/stories/': typeof StoriesIndexRoute
+  '/stories/$storyId_/play': typeof StoriesStoryIdPlayRoute
+  '/stories/$storyId_/then-and-now': typeof StoriesStoryIdThenAndNowRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/'
+  fullPaths:
+    | '/'
+    | '/constellation'
+    | '/explorer'
+    | '/processing'
+    | '/record'
+    | '/settings'
+    | '/stories/$storyId'
+    | '/stories/'
+    | '/stories/$storyId/play'
+    | '/stories/$storyId/then-and-now'
   fileRoutesByTo: FileRoutesByTo
-  to: '/'
-  id: '__root__' | '/'
+  to:
+    | '/'
+    | '/constellation'
+    | '/explorer'
+    | '/processing'
+    | '/record'
+    | '/settings'
+    | '/stories/$storyId'
+    | '/stories'
+    | '/stories/$storyId/play'
+    | '/stories/$storyId/then-and-now'
+  id:
+    | '__root__'
+    | '/'
+    | '/constellation'
+    | '/explorer'
+    | '/processing'
+    | '/record'
+    | '/settings'
+    | '/stories/$storyId'
+    | '/stories/'
+    | '/stories/$storyId_/play'
+    | '/stories/$storyId_/then-and-now'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ConstellationRoute: typeof ConstellationRoute
+  ExplorerRoute: typeof ExplorerRoute
+  ProcessingRoute: typeof ProcessingRoute
+  RecordRoute: typeof RecordRoute
+  SettingsRoute: typeof SettingsRoute
+  StoriesStoryIdRoute: typeof StoriesStoryIdRoute
+  StoriesIndexRoute: typeof StoriesIndexRoute
+  StoriesStoryIdPlayRoute: typeof StoriesStoryIdPlayRoute
+  StoriesStoryIdThenAndNowRoute: typeof StoriesStoryIdThenAndNowRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -48,11 +170,83 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/constellation': {
+      id: '/constellation'
+      path: '/constellation'
+      fullPath: '/constellation'
+      preLoaderRoute: typeof ConstellationRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/explorer': {
+      id: '/explorer'
+      path: '/explorer'
+      fullPath: '/explorer'
+      preLoaderRoute: typeof ExplorerRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/processing': {
+      id: '/processing'
+      path: '/processing'
+      fullPath: '/processing'
+      preLoaderRoute: typeof ProcessingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/record': {
+      id: '/record'
+      path: '/record'
+      fullPath: '/record'
+      preLoaderRoute: typeof RecordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/stories/': {
+      id: '/stories/'
+      path: '/stories'
+      fullPath: '/stories/'
+      preLoaderRoute: typeof StoriesIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/stories/$storyId': {
+      id: '/stories/$storyId'
+      path: '/stories/$storyId'
+      fullPath: '/stories/$storyId'
+      preLoaderRoute: typeof StoriesStoryIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/stories/$storyId_/play': {
+      id: '/stories/$storyId_/play'
+      path: '/stories/$storyId/play'
+      fullPath: '/stories/$storyId/play'
+      preLoaderRoute: typeof StoriesStoryIdPlayRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/stories/$storyId_/then-and-now': {
+      id: '/stories/$storyId_/then-and-now'
+      path: '/stories/$storyId/then-and-now'
+      fullPath: '/stories/$storyId/then-and-now'
+      preLoaderRoute: typeof StoriesStoryIdThenAndNowRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ConstellationRoute: ConstellationRoute,
+  ExplorerRoute: ExplorerRoute,
+  ProcessingRoute: ProcessingRoute,
+  RecordRoute: RecordRoute,
+  SettingsRoute: SettingsRoute,
+  StoriesStoryIdRoute: StoriesStoryIdRoute,
+  StoriesIndexRoute: StoriesIndexRoute,
+  StoriesStoryIdPlayRoute: StoriesStoryIdPlayRoute,
+  StoriesStoryIdThenAndNowRoute: StoriesStoryIdThenAndNowRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

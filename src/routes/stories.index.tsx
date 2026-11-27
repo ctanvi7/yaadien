@@ -1,0 +1,257 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { Heart, Mic, Play, Search, X } from "lucide-react";
+import { motion } from "motion/react";
+import { useState } from "react";
+import { BottomNav, StorybookShell } from "@/components/StorybookChrome";
+import { useStorybook } from "@/lib/storybook-store";
+
+type FilterTab = "all" | "favorites" | "shared";
+
+export const Route = createFileRoute("/stories/")({
+  head: () => ({
+    meta: [
+      { title: "My Stories — KATHA" },
+      {
+        name: "description",
+        content: "Your family watercolor storybook bookshelf.",
+      },
+      { property: "og:title", content: "My Stories — KATHA" },
+      {
+        property: "og:description",
+        content: "Your family watercolor storybook bookshelf.",
+      },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
+  component: MyStoriesScreen,
+});
+
+function MyStoriesScreen() {
+  const { stories, toggleFavorite } = useStorybook();
+  const [filter, setFilter] = useState<FilterTab>("all");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const filteredStories = stories.filter((story) => {
+    if (filter === "favorites" && !story.isFavorite) return false;
+    if (filter === "shared" && !story.isShared) return false;
+    if (query.trim()) {
+      const q = query.trim().toLowerCase();
+      return (
+        story.title.toLowerCase().includes(q) ||
+        story.storyteller.toLowerCase().includes(q) ||
+        story.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    }
+    return true;
+  });
+
+  const featuredStory = filteredStories[0];
+  const secondaryStories = filteredStories.slice(1);
+
+  return (
+    <StorybookShell>
+      {/* Header */}
+      <header className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-5 pt-5 pb-3">
+        <div className="min-w-0">
+          <h1 className="truncate font-serif text-[32px] leading-none font-semibold text-ink">
+            My Stories
+          </h1>
+        </div>
+        <div className="flex shrink-0 items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setSearchOpen((v) => !v);
+              if (searchOpen) setQuery("");
+            }}
+            aria-label={searchOpen ? "Close search" : "Search stories"}
+            className="flex h-10 w-10 items-center justify-center rounded-full text-ink transition-colors hover:bg-parchment-deep"
+          >
+            {searchOpen ? <X className="h-5 w-5" /> : <Search className="h-5 w-5" />}
+          </button>
+          <Link
+            to="/explorer"
+            aria-label="Open Little Explorer profile"
+            className="h-10 w-10 overflow-hidden rounded-full border-2 border-sage/60 shadow-xs"
+          >
+            <img
+              src="/illustrations/explorer-avatar.png"
+              alt="Little Explorer"
+              className="h-full w-full object-cover"
+            />
+          </Link>
+        </div>
+      </header>
+
+      {/* Optional search input */}
+      {searchOpen && (
+        <div className="px-5 pb-3">
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search by title, Ajji, Ajja, monsoon..."
+            className="w-full rounded-full border border-border bg-card px-4 py-2 text-sm text-ink placeholder:text-muted-foreground focus:ring-2 focus:ring-sage focus:outline-none"
+          />
+        </div>
+      )}
+
+      {/* Filter pills: All, Favorites, Shared */}
+      <div className="flex items-center gap-2 px-5 pb-4">
+        {(
+          [
+            { id: "all", label: "All" },
+            { id: "favorites", label: "Favorites" },
+            { id: "shared", label: "Shared" },
+          ] as const
+        ).map((tab) => {
+          const active = filter === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setFilter(tab.id)}
+              className={`min-h-[36px] rounded-full px-4 text-xs font-medium transition-colors ${
+                active
+                  ? "bg-sage text-primary-foreground shadow-xs"
+                  : "bg-parchment-deep/90 text-muted-foreground hover:text-ink"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+
+        <Link
+          to="/record"
+          className="ml-auto inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-sage/50 bg-parchment px-3 text-xs font-medium text-forest hover:bg-parchment-deep"
+        >
+          <Mic className="h-3.5 w-3.5" />
+          <span>Record</span>
+        </Link>
+      </div>
+
+      {/* Bookshelf Content */}
+      <main className="flex-1 space-y-4 px-5 pb-6">
+        {filteredStories.length === 0 ? (
+          <div className="storybook-card rounded-2xl p-6 text-center">
+            <p className="font-serif text-xl text-ink">No stories here yet</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Try another filter or record a new family memory.
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Featured book-cover card */}
+            {featuredStory && (
+              <motion.article
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="storybook-card overflow-hidden rounded-2xl"
+              >
+                <Link
+                  to="/stories/$storyId"
+                  params={{ storyId: featuredStory.id }}
+                  className="group relative block aspect-[16/11] w-full overflow-hidden"
+                >
+                  <img
+                    src={featuredStory.coverImage}
+                    alt={featuredStory.title}
+                    className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                  />
+                  <div className="absolute inset-0 flex items-center justify-center bg-ink/10">
+                    <span className="flex h-12 w-12 items-center justify-center rounded-full bg-ink/55 text-parchment backdrop-blur-xs transition-transform group-hover:scale-105">
+                      <Play className="ml-0.5 h-5 w-5 fill-current" />
+                    </span>
+                  </div>
+                </Link>
+                <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+                  <Link
+                    to="/stories/$storyId"
+                    params={{ storyId: featuredStory.id }}
+                    className="min-w-0 flex-1"
+                  >
+                    <h2 className="truncate font-serif text-2xl leading-tight font-semibold text-ink">
+                      {featuredStory.title}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      By {featuredStory.storyteller} · {featuredStory.language}
+                    </p>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => toggleFavorite(featuredStory.id)}
+                    aria-label={
+                      featuredStory.isFavorite ? "Remove from favorites" : "Add to favorites"
+                    }
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-transform active:scale-90"
+                  >
+                    <Heart
+                      className={`h-5 w-5 transition-colors ${
+                        featuredStory.isFavorite
+                          ? "fill-terracotta text-terracotta"
+                          : "text-muted-foreground"
+                      }`}
+                    />
+                  </button>
+                </div>
+              </motion.article>
+            )}
+
+            {/* Secondary horizontal story cards */}
+            <div className="space-y-3">
+              {secondaryStories.map((story) => (
+                <article
+                  key={story.id}
+                  className="storybook-card flex items-center gap-3.5 overflow-hidden rounded-2xl p-2.5"
+                >
+                  <Link
+                    to="/stories/$storyId"
+                    params={{ storyId: story.id }}
+                    className="h-20 w-24 shrink-0 overflow-hidden rounded-xl"
+                  >
+                    <img
+                      src={story.coverImage}
+                      alt={story.title}
+                      className="h-full w-full object-cover"
+                    />
+                  </Link>
+                  <Link
+                    to="/stories/$storyId"
+                    params={{ storyId: story.id }}
+                    className="min-w-0 flex-1"
+                  >
+                    <h2 className="truncate font-serif text-xl leading-snug font-semibold text-ink">
+                      {story.title}
+                    </h2>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      By {story.storyteller}
+                    </p>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => toggleFavorite(story.id)}
+                    aria-label={story.isFavorite ? "Remove from favorites" : "Add to favorites"}
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+                  >
+                    <Heart
+                      className={`h-5 w-5 transition-colors ${
+                        story.isFavorite
+                          ? "fill-terracotta text-terracotta"
+                          : "text-muted-foreground"
+                      }`}
+                    />
+                  </button>
+                </article>
+              ))}
+            </div>
+          </>
+        )}
+      </main>
+
+      <BottomNav active="home" />
+    </StorybookShell>
+  );
+}
