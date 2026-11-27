@@ -334,6 +334,17 @@ function StoryPlayback({ story }: { story: StoryItem }) {
           </button>
         </div>
 
+        {personal &&
+          story.scenes.some((scene) => scene.imagePrompt && scene.imageStatus !== "ready") && (
+            <Link
+              to="/processing"
+              search={{ story: story.id }}
+              className="mb-3 text-center text-xs font-medium text-forest underline"
+            >
+              Retry unfinished illustrations
+            </Link>
+          )}
+
         {/* Utility row: Aa font size + Monsoon ambient audio */}
         <div className="flex items-center justify-between">
           <button

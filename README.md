@@ -24,3 +24,20 @@ Full transcription and image generation require optional Gemini credentials. Cop
 ## Checks
 
 Run `bun run test`, `bunx tsc --noEmit`, and `bun run build`. To exercise storage locally without Gemini, upload an audio file, save as an audio story, open its player, reload, and replay it from My Stories.
+
+### Gemini timeouts and recovery
+
+Set `GEMINI_TEXT_TIMEOUT_MS` and `GEMINI_IMAGE_TIMEOUT_MS` on the server to
+override the 45,000 ms text and 60,000 ms image budgets. Values from 1,000 to
+300,000 ms are accepted. For a local Docker run, try `GEMINI_IMAGE_TIMEOUT_MS=120000`
+if images require more time. Keep any reverse proxy or hosting request limit
+above the configured budget plus up to five seconds for model validation.
+
+Gemini model lookups check model access and generation capability. When the
+catalog omits modality metadata, the actual generation request checks media
+compatibility. The server logs the operation, model, attempt, latency, HTTP
+status, and a sanitized outcome code. Explicit HTTP 429 and 503 rejections can
+be retried within the deadline. Image timeouts and disconnected responses
+require an explicit single-scene retry because their provider outcome is unknown.
+Open a saved story in My Stories to retry unfinished illustrations without
+sending the original audio or rebuilding the scene plan.
