@@ -1,9 +1,10 @@
+import { sniffRecordingMime } from "./audio-utils";
+import { prepareTranscriptReview } from "./transcript-review";
 import {
   MAX_AUDIO_BASE64_CHARS,
   correctionPayloadSchema,
   normalizeSceneTimings,
   scenePlanPayloadSchema,
-  transcriptionPayloadSchema,
   type AiErrorResult,
   type AiStatusResult,
   type CorrectionResult,
@@ -13,6 +14,7 @@ import {
   type TranscriptSegment,
 } from "./gemini-types";
 
+const DEFAULT_TRANSCRIPTION_MODEL = "gemini-3.1-flash-lite";
 const DEFAULT_TEXT_MODEL = "gemini-2.5-flash";
 const DEFAULT_IMAGE_MODEL = "gemini-2.5-flash-image";
 const DEFAULT_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
@@ -29,9 +31,14 @@ function timeoutSetting(value: string | undefined, fallback: number): number {
 export interface GeminiRuntimeConfig {
   apiKey: string | null;
   textModel: string;
+  transcriptionModel: string;
+  sttUrl: string | undefined;
+  sttModel: string | undefined;
+  sttKey: string | undefined;
   imageModel: string;
   apiBase: string;
   textTimeoutMs: number;
+  transcriptionTimeoutMs: number;
   imageTimeoutMs: number;
 }
 
@@ -48,8 +55,15 @@ export function readGeminiConfig(
   return {
     apiKey: rawKey.length > 0 ? rawKey : null,
     textModel,
+    transcriptionModel:
+      env["GEMINI_TRANSCRIPTION_MODEL"]?.trim().replace(/^models\//, "") ||
+      DEFAULT_TRANSCRIPTION_MODEL,
+    sttUrl: env["STT_TRANSCRIPTIONS_URL"]?.trim(),
+    sttModel: env["STT_MODEL"]?.trim(),
+    sttKey: env["STT_API_KEY"]?.trim(),
     imageModel,
     apiBase,
+    transcriptionTimeoutMs: timeoutSetting(env["GEMINI_TRANSCRIPTION_TIMEOUT_MS"], 30_000),
     textTimeoutMs: timeoutSetting(env["GEMINI_TEXT_TIMEOUT_MS"], 45_000),
     imageTimeoutMs: timeoutSetting(env["GEMINI_IMAGE_TIMEOUT_MS"], 60_000),
   };
@@ -61,6 +75,8 @@ export function getGeminiStatus(
   const cfg = readGeminiConfig(env);
   return {
     configured: Boolean(cfg.apiKey),
+    transcriptionConfigured: Boolean(cfg.apiKey || (cfg.sttUrl && cfg.sttModel)),
+    transcriptionModel: cfg.transcriptionModel,
     textModel: cfg.textModel,
     imageModel: cfg.imageModel,
   };
@@ -95,6 +111,7 @@ interface GeminiCandidatePart {
 
 interface GeminiResponseBody {
   candidates?: Array<{
+    finishReason?: string;
     content?: {
       parts?: GeminiCandidatePart[];
     };
@@ -136,6 +153,7 @@ async function callProvider(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let status: number | null = null;
+  let headersMs: number | null = null;
   let outcome = "success";
   try {
     const endpoint = phase === "generate" ? ":generateContent" : "";
@@ -150,6 +168,7 @@ async function callProvider(
       },
     );
     status = response.status;
+    headersMs = Date.now() - started;
     const payload: unknown = await response.json().catch(() => null);
     if (controller.signal.aborted) throw new Error("timeout");
     if (!response.ok || !payload || typeof payload !== "object") {
@@ -176,6 +195,8 @@ async function callProvider(
       attempt,
       durationMs: Date.now() - started,
       httpStatus: status,
+      responseHeadersMs: headersMs,
+      requestBytes: body === undefined ? 0 : new TextEncoder().encode(body).byteLength,
       outcome,
     });
   }
@@ -267,7 +288,13 @@ async function postGenerateContent(
   if (modelError) return modelError;
 
   const image = operation === "image generation";
-  const deadline = Date.now() + (image ? cfg.imageTimeoutMs : cfg.textTimeoutMs);
+  const deadline =
+    Date.now() +
+    (image
+      ? cfg.imageTimeoutMs
+      : operation === "transcription"
+        ? cfg.transcriptionTimeoutMs
+        : cfg.textTimeoutMs);
   const requestBody = JSON.stringify(body);
   for (let attempt = 1; ; attempt++) {
     const result = await callProvider(
@@ -302,7 +329,10 @@ async function postGenerateContent(
       return {
         ok: false,
         code: "UPSTREAM_TIMEOUT",
-        message: `Gemini ${operation} timed out. Please try again.`,
+        message:
+          operation === "transcription"
+            ? "Gemini did not finish transcribing this recording. Try again or enter a transcript below. Your original voice is saved."
+            : `Gemini ${operation} timed out. Please try again.`,
       };
     }
     if (status === 404)
@@ -364,20 +394,71 @@ function readFirstImagePart(
   return null;
 }
 
+type TranscriptionInput = {
+  audioBase64: string;
+  mimeType: string;
+  durationSec: number;
+  languageHint: string;
+};
+
+function transcriptionResult(text: string, languageHint: string): TranscribeResult {
+  const review = prepareTranscriptReview(text);
+  if (!review || text.trim() === "[NO SPEECH]") {
+    return {
+      ok: false,
+      code: "INVALID_RESPONSE",
+      message:
+        "No usable speech transcript was returned. Enter the transcript manually or try again.",
+    };
+  }
+  return {
+    ok: true,
+    data: {
+      detectedLanguage: languageHint === "Auto Detect" ? "Original speech" : languageHint,
+      verbatimTranscript: review.verbatimTranscript,
+      summary: review.summary,
+      englishTranslation: "",
+      facts: [],
+      clarifier: null,
+      segments: [],
+    },
+  };
+}
+
+function speechThinkingConfig(model: string) {
+  if (/^gemini-3(?:\.[156])?-flash(?:-lite)?(?:$|-preview)/.test(model))
+    return { thinkingLevel: "minimal" };
+  if (/^gemini-2\.5-flash(?:-|$)/.test(model)) return { thinkingBudget: 0 };
+  return undefined;
+}
+
+export async function probeGeminiText(
+  cfg: GeminiRuntimeConfig = readGeminiConfig(),
+  fetchImpl: typeof fetch = fetch,
+) {
+  const result = await postGenerateContent(
+    cfg,
+    cfg.transcriptionModel,
+    {
+      contents: [{ parts: [{ text: "Reply with OK only." }] }],
+      generationConfig: {
+        maxOutputTokens: 128,
+        thinkingConfig: speechThinkingConfig(cfg.transcriptionModel),
+      },
+    },
+    "transcription",
+    fetchImpl,
+  );
+  return result.ok ? Boolean(readFirstTextPart(result.payload)) : false;
+}
+
 export async function runTranscribeMemory(
-  input: {
-    audioBase64: string;
-    mimeType: string;
-    durationSec: number;
-    languageHint: string;
-  },
+  input: TranscriptionInput,
   cfg: GeminiRuntimeConfig = readGeminiConfig(),
   fetchImpl: typeof fetch = fetch,
 ): Promise<TranscribeResult> {
-  if (!cfg.apiKey) return notConfiguredError();
-  if (!input.audioBase64 || input.audioBase64.length === 0) {
-    return { ok: false, code: "INVALID_AUDIO", message: "Audio payload is empty." };
-  }
+  const alternate = Boolean(cfg.sttUrl && cfg.sttModel);
+  if (!cfg.apiKey && !alternate) return notConfiguredError();
   if (input.audioBase64.length > MAX_AUDIO_BASE64_CHARS) {
     return {
       ok: false,
@@ -386,75 +467,85 @@ export async function runTranscribeMemory(
     };
   }
 
-  const prompt = [
-    "You are transcribing an elder's personal spoken family memory for Yaadein.",
-    `Language hint from user: ${input.languageHint}. Audio duration is approximately ${input.durationSec.toFixed(1)} seconds.`,
-    "Speakers often code-switch naturally between Kannada, Hindi, and English (or speak one of them).",
-    "STRICT RULES:",
-    "1. Preserve the speaker's exact spoken words in verbatimTranscript (keep code-switching faithful; do NOT invent or embellish facts).",
-    "2. Provide a faithful englishTranslation (if already English, match the meaning cleanly).",
-    "3. Write a warm, concise 1-2 sentence summary grounded ONLY in what was actually said.",
-    "4. List 2-6 short factual bullets in facts grounded ONLY in what was actually said.",
-    "5. Provide at most ONE optional gentle clarifying question in clarifier if a key detail (person, place, or event) is unclear; otherwise set clarifier to null.",
-    "6. Provide chronological timestamped segments (startSec, endSec, text in English, originalText in spoken language) covering the audio when possible.",
-    "Return ONLY valid JSON matching:",
-    '{"detectedLanguage":"string","verbatimTranscript":"string","englishTranslation":"string","summary":"string","facts":["string"],"clarifier":null,"segments":[{"startSec":0,"endSec":5,"text":"string","originalText":"string"}]}',
-  ].join("\n");
-
-  const result = await postGenerateContent(
-    cfg,
-    cfg.textModel,
-    {
-      contents: [
-        {
-          role: "user",
-          parts: [
-            { text: prompt },
-            {
-              inlineData: {
-                mimeType: input.mimeType,
-                data: input.audioBase64,
-              },
-            },
-          ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: "application/json",
-      },
-    },
-    "transcription",
-    fetchImpl,
-  );
-
-  if (!result.ok) return result;
-  const text = readFirstTextPart(result.payload);
-  if (!text) {
-    return {
-      ok: false,
-      code: "INVALID_RESPONSE",
-      message: "AI returned an empty transcription response.",
-    };
-  }
-
+  let mimeType: string | undefined;
   try {
-    const parsed = transcriptionPayloadSchema.safeParse(JSON.parse(extractJsonString(text)));
-    if (!parsed.success) {
-      return {
-        ok: false,
-        code: "INVALID_RESPONSE",
-        message: "AI transcription response could not be validated.",
-      };
-    }
-    return { ok: true, data: parsed.data };
+    if (
+      input.audioBase64.length % 4 !== 0 ||
+      /[^A-Za-z0-9+/]/.test(input.audioBase64.replace(/={1,2}$/, ""))
+    )
+      throw new Error("Invalid audio data");
+    mimeType = sniffRecordingMime(
+      Uint8Array.from(atob(input.audioBase64.slice(0, 44)), (char) => char.charCodeAt(0)),
+    );
   } catch {
+    // Invalid encoding is handled below and never sent to the provider.
+  }
+  if (!mimeType) {
     return {
       ok: false,
-      code: "INVALID_RESPONSE",
-      message: "AI transcription response was not valid JSON.",
+      code: "INVALID_AUDIO",
+      message:
+        "Automatic transcription could not identify the recording format. Enter the transcript manually; your original recording is still saved.",
     };
   }
+
+  let failure: AiErrorResult = notConfiguredError();
+  if (cfg.apiKey) {
+    const result = await postGenerateContent(
+      cfg,
+      cfg.transcriptionModel,
+      {
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: "Transcribe the spoken words only, verbatim. Preserve every language switch in Kannada, Hindi, English, or other languages. Do not translate, summarize, invent words, or add commentary. Reply [NO SPEECH] if unintelligible.",
+              },
+              { inlineData: { mimeType, data: input.audioBase64 } },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0,
+          maxOutputTokens: 8192,
+          thinkingConfig: speechThinkingConfig(cfg.transcriptionModel),
+        },
+      },
+      "transcription",
+      fetchImpl,
+    );
+    if (result.ok) {
+      const text = readFirstTextPart(result.payload);
+      const finishReason = result.payload.candidates?.[0]?.finishReason;
+      if (text && (!finishReason || finishReason === "STOP")) {
+        const transcript = transcriptionResult(text, input.languageHint);
+        if (transcript.ok) return transcript;
+        failure = transcript;
+      } else {
+        failure = {
+          ok: false,
+          code: "INVALID_RESPONSE",
+          message:
+            "Gemini returned no complete transcript. Try again or enter the transcript manually.",
+        };
+      }
+    } else {
+      failure = result;
+    }
+  }
+  if (!alternate || !cfg.sttUrl || !cfg.sttModel) return failure;
+  const { transcribeWithCompatibleProvider } = await import("./speech-to-text.server");
+  const result = await transcribeWithCompatibleProvider({
+    url: cfg.sttUrl,
+    model: cfg.sttModel,
+    key: cfg.sttKey,
+    timeoutMs: Math.min(cfg.transcriptionTimeoutMs, 25_000),
+    mimeType,
+    audioBase64: input.audioBase64,
+    fetchImpl,
+  });
+  return result.ok ? transcriptionResult(result.text, input.languageHint) : result;
 }
 
 export async function runApplyCorrection(

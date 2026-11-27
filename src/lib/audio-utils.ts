@@ -141,3 +141,26 @@ export function base64ToBlob(base64: string, mimeType: string): Blob {
   }
   return new Blob([bytes], { type: mimeType });
 }
+/** Match the container bytes rather than trusting a file name or Blob MIME label. */
+export function sniffRecordingMime(bytes: Uint8Array): string | undefined {
+  const ascii = (offset: number, value: string) =>
+    [...value].every((character, index) => bytes[offset + index] === character.charCodeAt(0));
+  if (ascii(0, "RIFF") && ascii(8, "WAVE")) return "audio/wav";
+  if (ascii(0, "\u001aEß£")) return "audio/webm";
+  if (ascii(0, "OggS")) return "audio/ogg";
+  if (ascii(0, "fLaC")) return "audio/flac";
+  if (ascii(4, "ftyp")) return "audio/m4a";
+  if (ascii(0, "FORM") && (ascii(8, "AIFF") || ascii(8, "AIFC"))) return "audio/aiff";
+  if (ascii(0, "ID3") || (bytes[0] === 255 && ((bytes[1] ?? 0) & 230) === 226)) return "audio/mpeg";
+  if (bytes[0] === 255 && ((bytes[1] ?? 0) & 246) === 240) return "audio/aac";
+  return undefined;
+}
+
+export async function encodeRecordingForTranscription(blob: Blob) {
+  const mimeType = sniffRecordingMime(new Uint8Array(await blob.slice(0, 32).arrayBuffer()));
+  if (!mimeType)
+    throw new Error(
+      "Automatic transcription could not identify this audio format. Your original recording is still saved.",
+    );
+  return { mimeType, audioBase64: await blobToBase64(blob) };
+}

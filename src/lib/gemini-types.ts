@@ -18,6 +18,8 @@ export interface AiErrorResult {
 
 export interface AiStatusResult {
   configured: boolean;
+  transcriptionConfigured?: boolean;
+  transcriptionModel?: string;
   textModel: string;
   imageModel: string;
 }
@@ -43,9 +45,7 @@ export const transcriptionPayloadSchema = z.object({
 
 export type TranscriptionPayload = z.infer<typeof transcriptionPayloadSchema>;
 
-export type TranscribeResult =
-  | { ok: true; data: TranscriptionPayload }
-  | AiErrorResult;
+export type TranscribeResult = { ok: true; data: TranscriptionPayload } | AiErrorResult;
 
 export const correctionPayloadSchema = z.object({
   approvedTranscript: z.string().min(1).max(20000),
@@ -58,9 +58,7 @@ export const correctionPayloadSchema = z.object({
 
 export type CorrectionPayload = z.infer<typeof correctionPayloadSchema>;
 
-export type CorrectionResult =
-  | { ok: true; data: CorrectionPayload }
-  | AiErrorResult;
+export type CorrectionResult = { ok: true; data: CorrectionPayload } | AiErrorResult;
 
 export const generatedSceneSchema = z.object({
   id: z.string().min(1).max(64),
@@ -83,13 +81,9 @@ export const scenePlanPayloadSchema = z.object({
 
 export type ScenePlanPayload = z.infer<typeof scenePlanPayloadSchema>;
 
-export type ScenePlanResult =
-  | { ok: true; data: ScenePlanPayload }
-  | AiErrorResult;
+export type ScenePlanResult = { ok: true; data: ScenePlanPayload } | AiErrorResult;
 
-export type SceneImageResult =
-  | { ok: true; mimeType: string; imageBase64: string }
-  | AiErrorResult;
+export type SceneImageResult = { ok: true; mimeType: string; imageBase64: string } | AiErrorResult;
 
 export const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
 export const MAX_AUDIO_BASE64_CHARS = Math.ceil((MAX_AUDIO_BYTES * 4) / 3) + 64;

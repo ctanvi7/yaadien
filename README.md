@@ -41,3 +41,50 @@ be retried within the deadline. Image timeouts and disconnected responses
 require an explicit single-scene retry because their provider outcome is unknown.
 Open a saved story in My Stories to retry unfinished illustrations without
 sending the original audio or rebuilding the scene plan.
+
+### Diagnosing automatic transcription
+
+Voice recognition uses `GEMINI_TRANSCRIPTION_MODEL` (default
+`gemini-3.1-flash-lite`) and `GEMINI_TRANSCRIPTION_TIMEOUT_MS` (default
+30,000 ms), independently of the story-planning and illustration settings.
+The request sends only the original compressed audio and a short verbatim
+transcription instruction. It validates the audio container from its bytes
+and leaves the saved original untouched.
+
+A model lookup verifies access to metadata. A successful lookup does not
+verify audio transcription. Server logs include the request body size, time
+to response headers and total duration. A timeout with no response headers
+still cannot distinguish request upload from provider processing.
+
+If recognition fails, play the saved clip and type or use keyboard dictation
+in the manual transcript field. Review and approve the text before creating
+scenes. With no Gemini key, the approved transcript and original voice can
+still be saved as an audio story.
+
+An existing OpenAI-compatible speech service can be enabled by setting
+`STT_TRANSCRIPTIONS_URL` to its full audio transcription endpoint and
+`STT_MODEL` to an accessible multilingual model. Set `STT_API_KEY` only if
+that endpoint requires it. It receives the audio after Gemini fails, or as
+the only automatic transcription service if Gemini has no key. Enable it
+only for a service you authorize to receive recordings. This setting is
+optional and no alternate account or service is provisioned.
+
+Opt-in probes require a server key and two non-private 3–5 second spoken
+clips. Use a WAV and a recording from the browser/format used for Yaadein.
+Name them `short.wav` and `browser.webm` below (adjust the path if the browser
+produced a different format). Use the same values as your app's environment.
+
+```sh
+RUN_LIVE_GEMINI=1 GEMINI_PROBE_WAV=./short.wav GEMINI_PROBE_BROWSER_AUDIO=./browser.webm \
+  npm test -- src/test/gemini-live.test.ts
+```
+
+To check DNS/TLS and requests from Docker, put the two clips in a `probes`
+directory and run:
+
+```sh
+docker build --target build -t yaadein-probe .
+docker run --rm --env-file .env -e RUN_LIVE_GEMINI=1 \
+  -e GEMINI_PROBE_WAV=/probes/short.wav -e GEMINI_PROBE_BROWSER_AUDIO=/probes/browser.webm \
+  -v "$PWD/probes:/probes:ro" yaadein-probe npm test -- src/test/gemini-live.test.ts
+```
