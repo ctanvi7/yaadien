@@ -35,10 +35,34 @@ export const Route = createFileRoute("/stories/$storyId_/then-and-now")({
 
 function ThenAndNowScreen() {
   const { storyId } = Route.useParams();
-  const { getStoryById, stories } = useStorybook();
-  const story = getStoryById(storyId) ?? stories[0]!;
+  const { getStoryById, storiesReady } = useStorybook();
+  const story = getStoryById(storyId);
   const [activityOpen, setActivityOpen] = useState(false);
   const [completedStep, setCompletedStep] = useState<number>(-1);
+
+  if (!story) {
+    return (
+      <StorybookShell className="items-center justify-center gap-4 p-6 text-center">
+        <p role="status">
+          {storiesReady ? "This story is unavailable on this device." : "Opening your story…"}
+        </p>
+        <Link to="/stories" className="text-forest underline">
+          Back to My Stories
+        </Link>
+      </StorybookShell>
+    );
+  }
+
+  if (story.isSample === false) {
+    return (
+      <StorybookShell className="items-center justify-center gap-4 p-6 text-center">
+        <p>Then &amp; Now is available for sample stories.</p>
+        <Link to="/stories/$storyId" params={{ storyId }} className="text-forest underline">
+          Back to story
+        </Link>
+      </StorybookShell>
+    );
+  }
 
   const thenImg = story.thenImage ?? "/illustrations/paper-boats-rain.png";
   const nowImg = story.nowImage ?? "/illustrations/then-now-together.png";

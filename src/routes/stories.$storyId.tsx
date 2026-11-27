@@ -27,8 +27,21 @@ export const Route = createFileRoute("/stories/$storyId")({
 
 function StoryDetailScreen() {
   const { storyId } = Route.useParams();
-  const { stories, getStoryById, toggleFavorite } = useStorybook();
-  const story = getStoryById(storyId) ?? stories[0]!;
+  const { stories, storiesReady, getStoryById, toggleFavorite } = useStorybook();
+  const story = getStoryById(storyId);
+  if (!story) {
+    return (
+      <StorybookShell className="items-center justify-center gap-4 p-6 text-center">
+        <p role="status">
+          {storiesReady ? "This story is unavailable on this device." : "Opening your story…"}
+        </p>
+        <Link to="/stories" className="text-forest underline">
+          Back to My Stories
+        </Link>
+      </StorybookShell>
+    );
+  }
+
   const related = stories.filter((s) => s.id !== story.id);
 
   const handleShare = () => {
@@ -40,7 +53,7 @@ function StoryDetailScreen() {
       {/* Watercolor Artwork Header */}
       <div className="relative h-64 w-full overflow-hidden">
         <img
-          src={story.coverImage}
+          src={story.coverImage || "/illustrations/storybook-cottage.png"}
           alt={story.title}
           className="h-full w-full object-cover"
         />
@@ -138,7 +151,7 @@ function StoryDetailScreen() {
               >
                 <div className="aspect-[4/3] w-full overflow-hidden">
                   <img
-                    src={item.coverImage}
+                    src={item.coverImage || "/illustrations/storybook-cottage.png"}
                     alt={item.title}
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />

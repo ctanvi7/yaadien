@@ -157,7 +157,7 @@ function MyStoriesScreen() {
                   className="group relative block aspect-[16/11] w-full overflow-hidden"
                 >
                   <img
-                    src={featuredStory.coverImage}
+                    src={featuredStory.coverImage || "/illustrations/storybook-cottage.png"}
                     alt={featuredStory.title}
                     className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
                   />
@@ -178,6 +178,7 @@ function MyStoriesScreen() {
                     </h2>
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       By {featuredStory.storyteller} · {featuredStory.language}
+                      {featuredStory.isSample ? " · Sample story" : ""}
                     </p>
                   </Link>
                   <button
@@ -213,7 +214,7 @@ function MyStoriesScreen() {
                     className="h-20 w-24 shrink-0 overflow-hidden rounded-xl"
                   >
                     <img
-                      src={story.coverImage}
+                      src={story.coverImage || "/illustrations/storybook-cottage.png"}
                       alt={story.title}
                       className="h-full w-full object-cover"
                     />
@@ -228,6 +229,7 @@ function MyStoriesScreen() {
                     </h2>
                     <p className="mt-0.5 text-xs text-muted-foreground">
                       By {story.storyteller}
+                      {story.isSample ? " · Sample story" : ""}
                     </p>
                   </Link>
                   <button

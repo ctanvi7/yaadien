@@ -11,10 +11,10 @@ import {
   RotateCw,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { StorybookShell } from "@/components/StorybookChrome";
 import { monsoonRain, speakGentleLine, stopSpeaking } from "@/lib/audio-engine";
-import { formatTimecode } from "@/lib/story-data";
+import { formatTimecode, type StoryItem } from "@/lib/story-data";
 import { useStorybook } from "@/lib/storybook-store";
 
 export const Route = createFileRoute("/stories/$storyId_/play")({
@@ -39,11 +39,32 @@ export const Route = createFileRoute("/stories/$storyId_/play")({
 
 function StoryPlayerScreen() {
   const { storyId } = Route.useParams();
-  const { getStoryById, stories, settings } = useStorybook();
-  const story = getStoryById(storyId) ?? stories[0]!;
+  const { getStoryById, storiesReady } = useStorybook();
+  const story = getStoryById(storyId);
+  if (!story?.scenes.length) {
+    return (
+      <StorybookShell className="items-center justify-center gap-4 p-6 text-center">
+        <p role="status">
+          {storiesReady ? "This story is unavailable on this device." : "Opening your story…"}
+        </p>
+        <Link to="/stories" className="text-forest underline">
+          Back to My Stories
+        </Link>
+      </StorybookShell>
+    );
+  }
+  return <StoryPlayback key={story.id} story={story} />;
+}
 
-  const [isPlaying, setIsPlaying] = useState(settings.autoPlayStories);
-  const [currentSec, setCurrentSec] = useState(12);
+function StoryPlayback({ story }: { story: StoryItem }) {
+  const { settings } = useStorybook();
+  const personal = story.isSample === false;
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [isPlaying, setIsPlaying] = useState(!personal && settings.autoPlayStories);
+  const [currentSec, setCurrentSec] = useState(personal ? 0 : 12);
+  const [mediaDuration, setMediaDuration] = useState<number>();
+  const [playbackError, setPlaybackError] = useState("");
+  const duration = mediaDuration ?? story.durationSec;
   const [ambientRainOn, setAmbientRainOn] = useState(false);
   const [largeFont, setLargeFont] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -51,12 +72,15 @@ function StoryPlayerScreen() {
 
   const currentSceneIndex = Math.max(
     0,
-    story.scenes.findIndex((s) => currentSec >= s.startSec && currentSec < s.endSec),
+    story.scenes.reduce(
+      (active, scene, index) => (currentSec >= scene.startSec ? index : active),
+      0,
+    ),
   );
   const activeScene = story.scenes[currentSceneIndex] ?? story.scenes[0]!;
 
   useEffect(() => {
-    if (!isPlaying) return;
+    if (personal || !isPlaying) return;
     const timer = window.setInterval(() => {
       setCurrentSec((prev) => {
         if (prev + 1 >= story.durationSec) {
@@ -67,15 +91,16 @@ function StoryPlayerScreen() {
       });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isPlaying, story.durationSec]);
+  }, [personal, isPlaying, story.durationSec]);
 
   useEffect(() => {
+    if (personal) return;
     if (isPlaying) {
       speakGentleLine(activeScene.caption);
     } else {
       stopSpeaking();
     }
-  }, [isPlaying, activeScene.id, activeScene.caption]);
+  }, [personal, isPlaying, activeScene.id, activeScene.caption]);
 
   useEffect(() => {
     if (ambientRainOn) {
@@ -89,19 +114,64 @@ function StoryPlayerScreen() {
     };
   }, [ambientRainOn]);
 
-  const skipBy = (delta: number) => {
-    setCurrentSec((prev) => Math.max(0, Math.min(story.durationSec - 1, prev + delta)));
+  const seek = (seconds: number) => {
+    const position = Math.max(0, Math.min(duration, seconds));
+    const audio = audioRef.current;
+    if (personal && !audio) return;
+    if (audio) {
+      audio.currentTime = position;
+      setCurrentSec(audio.currentTime);
+    } else {
+      setCurrentSec(position);
+    }
   };
 
-  const jumpToScene = (index: number) => {
-    const target = story.scenes[index];
-    if (target) setCurrentSec(target.startSec);
+  const togglePlayback = async () => {
+    const audio = audioRef.current;
+    if (!personal) {
+      if (currentSec >= duration) seek(0);
+      setIsPlaying((playing) => !playing);
+      return;
+    }
+    if (!audio || !story.audioUrl) {
+      setPlaybackError("The original recording is unavailable.");
+      return;
+    }
+    if (!audio.paused) {
+      audio.pause();
+      return;
+    }
+    if (audio.ended) seek(0);
+    try {
+      await audio.play();
+      setPlaybackError("");
+    } catch {
+      setPlaybackError("The original recording could not be played.");
+    }
   };
 
-  const progressPercent = Math.min(100, (currentSec / Math.max(1, story.durationSec)) * 100);
+  const skipBy = (delta: number) => seek((audioRef.current?.currentTime ?? currentSec) + delta);
+  const jumpToScene = (index: number) => seek(story.scenes[index]?.startSec ?? 0);
+  const progressPercent = Math.min(100, (currentSec / Math.max(0.01, duration)) * 100);
 
   return (
     <StorybookShell className="overflow-hidden">
+      {personal && story.audioUrl && (
+        <audio
+          ref={audioRef}
+          src={story.audioUrl}
+          preload="metadata"
+          onDurationChange={({ currentTarget }) => {
+            if (Number.isFinite(currentTarget.duration)) setMediaDuration(currentTarget.duration);
+          }}
+          onTimeUpdate={({ currentTarget }) => setCurrentSec(currentTarget.currentTime)}
+          onSeeked={({ currentTarget }) => setCurrentSec(currentTarget.currentTime)}
+          onPlay={() => setIsPlaying(true)}
+          onPause={() => setIsPlaying(false)}
+          onEnded={() => setIsPlaying(false)}
+          onError={() => setPlaybackError("The original recording could not be loaded.")}
+        />
+      )}
       {/* Full-bleed watercolor scene stage */}
       <div
         className={`relative w-full overflow-hidden transition-all duration-300 ${
@@ -109,16 +179,25 @@ function StoryPlayerScreen() {
         }`}
       >
         <AnimatePresence mode="wait">
-          <motion.img
-            key={activeScene.id}
-            src={activeScene.image}
-            alt={activeScene.caption}
-            initial={settings.gentleAnimations ? { opacity: 0.35, scale: 1.03 } : false}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0.35 }}
-            transition={{ duration: 0.65, ease: "easeOut" }}
-            className="h-full w-full object-cover"
-          />
+          {activeScene.image ? (
+            <motion.img
+              key={activeScene.id}
+              src={activeScene.image}
+              alt={activeScene.caption}
+              initial={settings.gentleAnimations ? { opacity: 0.35, scale: 1.03 } : false}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0.35 }}
+              transition={{ duration: 0.65, ease: "easeOut" }}
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <motion.div
+              key={activeScene.id}
+              className="paper-surface flex h-full items-center justify-center p-10 text-center text-forest"
+            >
+              Audio story · illustration unavailable
+            </motion.div>
+          )}
         </AnimatePresence>
 
         {/* Top overlay controls */}
@@ -191,10 +270,11 @@ function StoryPlayerScreen() {
           <input
             type="range"
             min={0}
-            max={story.durationSec}
+            max={duration}
+            step="any"
             value={currentSec}
             aria-label="Story playback position"
-            onChange={(e) => setCurrentSec(Number(e.target.value))}
+            onChange={(e) => seek(Number(e.target.value))}
             className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-parchment-deep accent-sage"
             style={{
               background: `linear-gradient(to right, var(--sage) ${progressPercent}%, var(--parchment-deep) ${progressPercent}%)`,
@@ -203,10 +283,15 @@ function StoryPlayerScreen() {
           <div className="mt-1.5 flex items-center justify-between text-xs font-medium text-muted-foreground tabular-nums">
             <span>{formatTimecode(currentSec)}</span>
             <span className="font-serif text-sm text-forest">{story.title}</span>
-            <span>{formatTimecode(story.durationSec)}</span>
+            <span>{formatTimecode(duration)}</span>
           </div>
         </div>
 
+        {playbackError && (
+          <p role="alert" className="text-sm text-ink">
+            {playbackError}
+          </p>
+        )}
         {/* Main transport controls */}
         <div className="my-3 flex items-center justify-center gap-8">
           <button
@@ -221,8 +306,14 @@ function StoryPlayerScreen() {
 
           <button
             type="button"
-            onClick={() => setIsPlaying((p) => !p)}
-            aria-label={isPlaying ? "Pause story narration" : "Play story narration"}
+            onClick={() => void togglePlayback()}
+            aria-label={
+              isPlaying
+                ? "Pause story narration"
+                : currentSec >= duration
+                  ? "Replay story narration"
+                  : "Play story narration"
+            }
             className="flex h-16 w-16 items-center justify-center rounded-full bg-sage text-primary-foreground shadow-md transition-transform hover:bg-forest active:scale-95"
           >
             {isPlaying ? (
@@ -259,13 +350,15 @@ function StoryPlayerScreen() {
             <span>Aa</span>
           </button>
 
-          <Link
-            to="/stories/$storyId/then-and-now"
-            params={{ storyId: story.id }}
-            className="text-xs font-medium text-forest underline-offset-4 hover:underline"
-          >
-            View Then & Now →
-          </Link>
+          {!personal && (
+            <Link
+              to="/stories/$storyId/then-and-now"
+              params={{ storyId: story.id }}
+              className="text-xs font-medium text-forest underline-offset-4 hover:underline"
+            >
+              View Then & Now →
+            </Link>
+          )}
 
           <button
             type="button"
@@ -278,11 +371,7 @@ function StoryPlayerScreen() {
                 : "border-border bg-parchment text-ink"
             }`}
           >
-            {ambientRainOn ? (
-              <CloudRain className="h-4 w-4" />
-            ) : (
-              <Music className="h-4 w-4" />
-            )}
+            {ambientRainOn ? <CloudRain className="h-4 w-4" /> : <Music className="h-4 w-4" />}
             <span>{ambientRainOn ? "Rain On" : "Monsoon"}</span>
           </button>
         </div>

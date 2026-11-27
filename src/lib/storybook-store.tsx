@@ -202,7 +202,12 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
             INITIAL_STORIES.map((base) => {
               const saved = byId.get(base.id);
               return saved
-                ? { ...base, isFavorite: Boolean(saved.isFavorite), isShared: Boolean(saved.isShared), isSample: true }
+                ? {
+                    ...base,
+                    isFavorite: Boolean(saved.isFavorite),
+                    isShared: Boolean(saved.isShared),
+                    isSample: true,
+                  }
                 : base;
             }),
           );
@@ -259,25 +264,34 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
     [personalStories, sampleStories],
   );
 
-  const toggleFavorite = useCallback((storyId: string) => {
-    const isPersonal = personalStories.some((s) => s.id === storyId);
-    if (isPersonal) {
-      setPersonalStories((prev) =>
-        prev.map((story) => {
-          if (story.id !== storyId) return story;
-          const nextFav = !story.isFavorite;
-          void updatePersonalStoryFavorite(storyId, nextFav);
-          return { ...story, isFavorite: nextFav };
-        }),
+  const toggleFavorite = useCallback(
+    (storyId: string) => {
+      const isPersonal = personalStories.some((s) => s.id === storyId);
+      if (isPersonal) {
+        setPersonalStories((prev) =>
+          prev.map((story) => {
+            if (story.id !== storyId) return story;
+            const nextFav = !story.isFavorite;
+            void updatePersonalStoryFavorite(storyId, nextFav).catch(() => {
+              setPersonalStories((current) =>
+                current.map((item) =>
+                  item.id === storyId ? { ...item, isFavorite: !nextFav } : item,
+                ),
+              );
+            });
+            return { ...story, isFavorite: nextFav };
+          }),
+        );
+        return;
+      }
+      setSampleStories((prev) =>
+        prev.map((story) =>
+          story.id === storyId ? { ...story, isFavorite: !story.isFavorite } : story,
+        ),
       );
-      return;
-    }
-    setSampleStories((prev) =>
-      prev.map((story) =>
-        story.id === storyId ? { ...story, isFavorite: !story.isFavorite } : story,
-      ),
-    );
-  }, [personalStories]);
+    },
+    [personalStories],
+  );
 
   const updateSettings = useCallback((patch: Partial<StorybookSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -342,10 +356,7 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
     [setHydratedPersonalRecords],
   );
 
-  const getStoryById = useCallback(
-    (id: string) => stories.find((s) => s.id === id),
-    [stories],
-  );
+  const getStoryById = useCallback((id: string) => stories.find((s) => s.id === id), [stories]);
 
   return (
     <StorybookContext.Provider
