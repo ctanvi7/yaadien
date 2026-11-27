@@ -16,22 +16,32 @@ import {
 const DEFAULT_TEXT_MODEL = "gemini-2.5-flash";
 const DEFAULT_IMAGE_MODEL = "gemini-2.5-flash-image";
 const DEFAULT_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
-const TEXT_TIMEOUT_MS = 45_000;
-const IMAGE_TIMEOUT_MS = 60_000;
+const MODEL_CHECK_TIMEOUT_MS = 5_000;
+const MODEL_CACHE_MS = 10 * 60_000;
+const modelChecks = new Map<string, number>();
+type Operation = "transcription" | "memory correction" | "scene planning" | "image generation";
+
+function timeoutSetting(value: string | undefined, fallback: number): number {
+  const ms = Number(value);
+  return Number.isInteger(ms) && ms >= 1_000 && ms <= 300_000 ? ms : fallback;
+}
 
 export interface GeminiRuntimeConfig {
   apiKey: string | null;
   textModel: string;
   imageModel: string;
   apiBase: string;
+  textTimeoutMs: number;
+  imageTimeoutMs: number;
 }
 
 export function readGeminiConfig(
   env: Record<string, string | undefined> = process.env,
 ): GeminiRuntimeConfig {
   const rawKey = env["GEMINI_API_KEY"]?.trim() ?? "";
-  const textModel = env["GEMINI_MODEL"]?.trim() || DEFAULT_TEXT_MODEL;
-  const imageModel = env["GEMINI_IMAGE_MODEL"]?.trim() || DEFAULT_IMAGE_MODEL;
+  const textModel = env["GEMINI_MODEL"]?.trim().replace(/^models\//, "") || DEFAULT_TEXT_MODEL;
+  const imageModel =
+    env["GEMINI_IMAGE_MODEL"]?.trim().replace(/^models\//, "") || DEFAULT_IMAGE_MODEL;
   const rawBase = env["GEMINI_API_BASE"]?.trim() || DEFAULT_API_BASE;
   const apiBase = /^https?:\/\//i.test(rawBase) ? rawBase.replace(/\/+$/, "") : DEFAULT_API_BASE;
 
@@ -40,6 +50,8 @@ export function readGeminiConfig(
     textModel,
     imageModel,
     apiBase,
+    textTimeoutMs: timeoutSetting(env["GEMINI_TEXT_TIMEOUT_MS"], 45_000),
+    imageTimeoutMs: timeoutSetting(env["GEMINI_IMAGE_TIMEOUT_MS"], 60_000),
   };
 }
 
@@ -89,78 +101,233 @@ interface GeminiResponseBody {
   }>;
 }
 
+type ProviderResult = { ok: true; payload: GeminiResponseBody } | AiErrorResult;
+type ProviderAttempt =
+  | { ok: true; payload: unknown }
+  | { ok: false; status: number | null; reason: string; retryAfterMs: number };
+
+function providerStatus(payload: unknown, fallback: string): string {
+  const status = (payload as { error?: { status?: unknown } } | null)?.error?.status;
+  const allowed = [
+    "NOT_FOUND",
+    "INVALID_ARGUMENT",
+    "PERMISSION_DENIED",
+    "UNAUTHENTICATED",
+    "RESOURCE_EXHAUSTED",
+    "UNAVAILABLE",
+    "INTERNAL",
+    "DEADLINE_EXCEEDED",
+    "FAILED_PRECONDITION",
+  ];
+  return typeof status === "string" && allowed.includes(status) ? status : fallback;
+}
+
+async function callProvider(
+  cfg: GeminiRuntimeConfig,
+  model: string,
+  operation: Operation,
+  phase: "model-check" | "generate",
+  timeoutMs: number,
+  attempt: number,
+  fetchImpl: typeof fetch,
+  body?: string,
+): Promise<ProviderAttempt> {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let status: number | null = null;
+  let outcome = "success";
+  try {
+    const endpoint = phase === "generate" ? ":generateContent" : "";
+    const response = await fetchImpl(
+      `${cfg.apiBase}/models/${encodeURIComponent(model)}${endpoint}`,
+      {
+        method: body === undefined ? "GET" : "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": cfg.apiKey ?? "" },
+        ...(body === undefined ? {} : { body }),
+        signal: controller.signal,
+        redirect: "manual",
+      },
+    );
+    status = response.status;
+    const payload: unknown = await response.json().catch(() => null);
+    if (controller.signal.aborted) throw new Error("timeout");
+    if (!response.ok || !payload || typeof payload !== "object") {
+      outcome = response.ok ? "INVALID_RESPONSE" : providerStatus(payload, "HTTP_ERROR");
+      const retryAfter = response.headers.get("retry-after");
+      const retryAfterMs =
+        retryAfter === null
+          ? 0
+          : /^\d+$/.test(retryAfter)
+            ? Number(retryAfter) * 1000
+            : Math.max(0, Date.parse(retryAfter) - Date.now()) || 0;
+      return { ok: false, status, reason: outcome, retryAfterMs };
+    }
+    return { ok: true, payload };
+  } catch {
+    outcome = controller.signal.aborted ? "TIMEOUT" : "NETWORK_ERROR";
+    return { ok: false, status, reason: outcome, retryAfterMs: 0 };
+  } finally {
+    clearTimeout(timer);
+    console.info("[yaadein:gemini]", {
+      operation,
+      phase,
+      model: /^[a-zA-Z0-9._-]{1,100}$/.test(model) ? model : "(invalid model name)",
+      attempt,
+      durationMs: Date.now() - started,
+      httpStatus: status,
+      outcome,
+    });
+  }
+}
+
+function operationError(operation: Operation, message: string): AiErrorResult {
+  return { ok: false, code: "UPSTREAM_ERROR", message: `Gemini ${operation}: ${message}` };
+}
+
+async function checkModel(
+  cfg: GeminiRuntimeConfig,
+  model: string,
+  operation: Operation,
+  fetchImpl: typeof fetch,
+): Promise<AiErrorResult | null> {
+  const cacheKey = `${cfg.apiBase}
+${model}`;
+  const useCache = fetchImpl === globalThis.fetch;
+  if (useCache && (modelChecks.get(cacheKey) ?? 0) > Date.now()) return null;
+  const result = await callProvider(
+    cfg,
+    model,
+    operation,
+    "model-check",
+    MODEL_CHECK_TIMEOUT_MS,
+    1,
+    fetchImpl,
+  );
+  if (!result.ok) {
+    if (result.status === 404) {
+      return operationError(
+        operation,
+        `model "${model}" was not found or is unavailable to this API key. Check the configured model name (HTTP 404).`,
+      );
+    }
+    if (result.status === 401 || result.status === 403) {
+      return operationError(
+        operation,
+        `model access was denied (HTTP ${result.status}). Check the API key and model access.`,
+      );
+    }
+    // A temporary catalog outage must not prevent the generation endpoint from being tried.
+    return null;
+  }
+  const metadata = result.payload as {
+    supportedGenerationMethods?: unknown;
+    inputModalities?: unknown;
+    outputModalities?: unknown;
+  };
+  const image = operation === "image generation";
+  const needsAudio = operation === "transcription" || operation === "memory correction";
+  const lacks = (values: unknown, value: string) =>
+    Array.isArray(values) &&
+    !values.some((item) => typeof item === "string" && item.toUpperCase() === value);
+  if (
+    (Array.isArray(metadata.supportedGenerationMethods) &&
+      !metadata.supportedGenerationMethods.includes("generateContent")) ||
+    (image && lacks(metadata.outputModalities, "IMAGE")) ||
+    (needsAudio && lacks(metadata.inputModalities, "AUDIO"))
+  ) {
+    console.info("[yaadein:gemini]", {
+      operation,
+      phase: "model-check",
+      model,
+      outcome: "UNSUPPORTED_MODEL",
+    });
+    return operationError(operation, `model "${model}" does not support this operation.`);
+  }
+  // Cache only the shared capability check. Validate modalities again on a fresh check
+  // when changing operation or model, since the catalog may omit modality fields.
+  if (useCache && !metadata.inputModalities && !metadata.outputModalities) {
+    if (modelChecks.size >= 32) modelChecks.clear();
+    modelChecks.set(cacheKey, Date.now() + MODEL_CACHE_MS);
+  }
+  return null;
+}
+
 async function postGenerateContent(
   cfg: GeminiRuntimeConfig,
   model: string,
   body: Record<string, unknown>,
-  timeoutMs: number,
+  operation: Operation,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ ok: true; payload: GeminiResponseBody } | AiErrorResult> {
+): Promise<ProviderResult> {
   if (!cfg.apiKey) return notConfiguredError();
+  if (!/^[a-zA-Z0-9._-]{1,100}$/.test(model))
+    return operationError(operation, "invalid model name.");
+  const modelError = await checkModel(cfg, model, operation, fetchImpl);
+  if (modelError) return modelError;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const url = `${cfg.apiBase}/models/${encodeURIComponent(model)}:generateContent`;
+  const image = operation === "image generation";
+  const deadline = Date.now() + (image ? cfg.imageTimeoutMs : cfg.textTimeoutMs);
+  const requestBody = JSON.stringify(body);
+  for (let attempt = 1; ; attempt++) {
+    const result = await callProvider(
+      cfg,
+      model,
+      operation,
+      "generate",
+      Math.max(1, deadline - Date.now()),
+      attempt,
+      fetchImpl,
+      requestBody,
+    );
+    if (result.ok) return { ok: true, payload: result.payload as GeminiResponseBody };
 
-  try {
-    const res = await fetchImpl(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": cfg.apiKey,
-      },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-      redirect: "manual",
-    });
-
-    if (res.status >= 300 && res.status < 400) {
-      return {
-        ok: false,
-        code: "UPSTREAM_ERROR",
-        message: "Unexpected redirect from AI provider.",
-      };
+    const status = result.status;
+    const rejected = result.reason !== "TIMEOUT" && (status === 429 || status === 503);
+    const transientText =
+      !image &&
+      (status === 500 || status === 502 || status === 504 || result.reason === "NETWORK_ERROR");
+    const delay = Math.max(500 * 2 ** (attempt - 1), result.retryAfterMs);
+    // Image retries are limited to explicit rate-limit/unavailable rejections.
+    // A lost response or deadline may mean the provider already painted the image.
+    if (
+      (rejected || transientText) &&
+      attempt < (image ? 2 : 3) &&
+      delay + 1000 < deadline - Date.now()
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      continue;
     }
-
-    if (!res.ok) {
-      const safeStatus = res.status;
-      if (safeStatus === 401 || safeStatus === 403) {
-        return { ok: false, code: "UPSTREAM_ERROR", message: "AI provider rejected credentials." };
-      }
-      if (safeStatus === 429) {
-        return {
-          ok: false,
-          code: "UPSTREAM_ERROR",
-          message: "AI provider rate limit reached. Please try again shortly.",
-        };
-      }
-      return {
-        ok: false,
-        code: "UPSTREAM_ERROR",
-        message: `AI provider request failed (status ${safeStatus}).`,
-      };
-    }
-
-    const payload: unknown = await res.json().catch(() => null);
-    if (!payload || typeof payload !== "object") {
-      return {
-        ok: false,
-        code: "INVALID_RESPONSE",
-        message: "AI provider returned an unreadable response.",
-      };
-    }
-    return { ok: true, payload: payload as GeminiResponseBody };
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
+    if (result.reason === "TIMEOUT") {
       return {
         ok: false,
         code: "UPSTREAM_TIMEOUT",
-        message: "AI request timed out. Please try again.",
+        message: `Gemini ${operation} timed out. Please try again.`,
       };
     }
-    return { ok: false, code: "UPSTREAM_ERROR", message: "Could not reach AI provider." };
-  } finally {
-    clearTimeout(timer);
+    if (status === 404)
+      return operationError(
+        operation,
+        `configured model "${model}" could not serve this request (HTTP 404).`,
+      );
+    if (status === 401 || status === 403)
+      return operationError(operation, `credentials or model access denied (HTTP ${status}).`);
+    if (status === 400)
+      return operationError(
+        operation,
+        `model "${model}" rejected the request (HTTP 400). Check its supported inputs and outputs.`,
+      );
+    if (result.reason === "INVALID_RESPONSE") {
+      return {
+        ok: false,
+        code: "INVALID_RESPONSE",
+        message: `Gemini ${operation} returned an unreadable response.`,
+      };
+    }
+    return operationError(
+      operation,
+      status ? `provider request failed (HTTP ${status}).` : "could not reach the provider.",
+    );
   }
 }
 
@@ -257,7 +424,7 @@ export async function runTranscribeMemory(
         responseMimeType: "application/json",
       },
     },
-    TEXT_TIMEOUT_MS,
+    "transcription",
     fetchImpl,
   );
 
@@ -348,7 +515,7 @@ export async function runApplyCorrection(
         responseMimeType: "application/json",
       },
     },
-    TEXT_TIMEOUT_MS,
+    "memory correction",
     fetchImpl,
   );
 
@@ -423,7 +590,7 @@ export async function runGenerateStoryScenes(
         responseMimeType: "application/json",
       },
     },
-    TEXT_TIMEOUT_MS,
+    "scene planning",
     fetchImpl,
   );
 
@@ -454,18 +621,54 @@ export async function runGenerateStoryScenes(
   }
 }
 
+interface SceneImageInput {
+  storyTitle: string;
+  visualGuide: string;
+  scenePrompt: string;
+  sceneIndex: number;
+}
+
+const inFlightImages = new Map<string, Promise<SceneImageResult>>();
+
 export async function runGenerateSceneImage(
-  input: {
-    storyTitle: string;
-    visualGuide: string;
-    scenePrompt: string;
-    sceneIndex: number;
-  },
+  input: SceneImageInput,
   cfg: GeminiRuntimeConfig = readGeminiConfig(),
   fetchImpl: typeof fetch = fetch,
 ): Promise<SceneImageResult> {
   if (!cfg.apiKey) return notConfiguredError();
+  // Share overlapping production requests without retaining prompts or finished images.
+  if (fetchImpl !== globalThis.fetch) return generateSceneImage(input, cfg, fetchImpl);
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(
+      JSON.stringify([
+        cfg.apiBase,
+        cfg.apiKey,
+        cfg.imageModel,
+        input.storyTitle,
+        input.visualGuide,
+        input.scenePrompt,
+        input.sceneIndex,
+      ]),
+    ),
+  );
+  const key = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+  const existing = inFlightImages.get(key);
+  if (existing) return existing;
+  const pending = generateSceneImage(input, cfg, fetchImpl).finally(() =>
+    inFlightImages.delete(key),
+  );
+  inFlightImages.set(key, pending);
+  return pending;
+}
 
+async function generateSceneImage(
+  input: SceneImageInput,
+  cfg: GeminiRuntimeConfig,
+  fetchImpl: typeof fetch,
+): Promise<SceneImageResult> {
   const prompt = [
     `Hand-painted nostalgic Indian children's storybook watercolor illustration for "${input.storyTitle}", Scene ${input.sceneIndex + 1} of 4.`,
     `Shared visual guide (keep characters, clothing, and setting consistent): ${input.visualGuide}`,
@@ -482,14 +685,12 @@ export async function runGenerateSceneImage(
         responseModalities: ["IMAGE"],
       },
     },
-    IMAGE_TIMEOUT_MS,
+    "image generation",
     fetchImpl,
   );
 
   if (!result.ok) {
-    return result.code === "AI_NOT_CONFIGURED"
-      ? result
-      : { ok: false, code: "IMAGE_GENERATION_FAILED", message: result.message };
+    return result;
   }
 
   const imagePart = readFirstImagePart(result.payload);

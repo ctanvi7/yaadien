@@ -32,7 +32,11 @@ import {
   transcribeMemoryFn,
 } from "@/lib/gemini.functions";
 import type { AiStatusResult, TranscriptSegment } from "@/lib/gemini-types";
-import type { PersistedPersonalStory, PersistedSceneRecord } from "@/lib/media-db";
+import {
+  loadPersonalStoryById,
+  type PersistedPersonalStory,
+  type PersistedSceneRecord,
+} from "@/lib/media-db";
 import { formatTimecode } from "@/lib/story-data";
 import { useStorybook } from "@/lib/storybook-store";
 
@@ -53,8 +57,11 @@ type Stage =
   | "error";
 
 export const Route = createFileRoute("/processing")({
-  validateSearch: (search: Record<string, unknown>): { submit?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { submit?: string; story?: string } => ({
     ...(search["submit"] === "1" ? { submit: "1" } : {}),
+    ...(typeof search["story"] === "string" && /^memory-[a-zA-Z0-9-]+$/.test(search["story"])
+      ? { story: search["story"] }
+      : {}),
   }),
   head: () => ({
     meta: [
@@ -77,7 +84,7 @@ export const Route = createFileRoute("/processing")({
 
 function ProcessingScreen() {
   const navigate = useNavigate();
-  const { submit } = Route.useSearch();
+  const { submit, story: recoveryId } = Route.useSearch();
   const {
     draft,
     draftReady,
@@ -100,6 +107,8 @@ function ProcessingScreen() {
   const [audioOnlyTitle, setAudioOnlyTitle] = useState("");
   const [isSavingAudioOnly, setIsSavingAudioOnly] = useState(false);
 
+  const activeGeneration = useRef(false);
+  const activeRetry = useRef(false);
   const autoSubmittedRef = useRef(false);
   const corrRecorderRef = useRef<MediaRecorder | null>(null);
   const corrStreamRef = useRef<MediaStream | null>(null);
@@ -129,6 +138,24 @@ function ProcessingScreen() {
       corrStreamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, []);
+
+  useEffect(() => {
+    if (!recoveryId || activeGeneration.current) return;
+    let cancelled = false;
+    void loadPersonalStoryById(recoveryId).then((story) => {
+      if (cancelled) return;
+      if (story) {
+        setCreatedStory(story);
+        setStage("images-partial");
+      } else {
+        setErrorMessage("This saved story is unavailable on this device.");
+        setStage("error");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [recoveryId]);
 
   const runTranscription = useCallback(async () => {
     if (!draft) return;
@@ -168,7 +195,7 @@ function ProcessingScreen() {
   }, [draft, patchDraft]);
 
   useEffect(() => {
-    if (!draftReady || aiStatus === null) return;
+    if (recoveryId || activeGeneration.current || !draftReady || aiStatus === null) return;
     if (!draft) {
       setStage("ready-to-submit");
       return;
@@ -187,7 +214,7 @@ function ProcessingScreen() {
       return;
     }
     setStage("ready-to-submit");
-  }, [aiStatus, draft, draftReady, runTranscription, submit]);
+  }, [aiStatus, draft, draftReady, recoveryId, runTranscription, submit]);
 
   const handleReadAloud = () => {
     if (!draft?.summary) return;
@@ -350,12 +377,21 @@ function ProcessingScreen() {
   };
 
   const handleApproveAndCreate = async () => {
-    if (!draft?.verbatimTranscript || !draft.summary) return;
+    if (!draft?.verbatimTranscript || !draft.summary || activeGeneration.current) return;
+    activeGeneration.current = true;
     stopSpeaking();
     setStage("planning-scenes");
     setErrorMessage(null);
 
     try {
+      const storyId = `memory-${draft.recordedAt.replace(/[^a-zA-Z0-9-]/g, "")}`;
+      const checkpoint = await loadPersonalStoryById(storyId);
+      if (checkpoint) {
+        setCreatedStory(checkpoint);
+        await navigate({ to: "/processing", search: { story: storyId }, replace: true });
+        setStage("images-partial");
+        return;
+      }
       const planRes = await generateStoryScenesFn({
         data: {
           approvedTranscript: draft.approvedTranscript ?? draft.verbatimTranscript,
@@ -375,7 +411,6 @@ function ProcessingScreen() {
         return;
       }
 
-      const storyId = `memory-${Date.now()}`;
       const newStory: PersistedPersonalStory = {
         id: storyId,
         title: planRes.data.title,
@@ -407,19 +442,29 @@ function ProcessingScreen() {
 
       await persistPersonalStory(newStory);
       setCreatedStory(newStory);
+      await navigate({ to: "/processing", search: { story: storyId }, replace: true });
       await generateImagesForStory(newStory);
     } catch {
-      setErrorMessage("Could not build your four story scenes. Please try again.");
+      setErrorMessage("Could not finish this story. Open My Stories to check for saved progress.");
       setStage("error");
+    } finally {
+      activeGeneration.current = false;
     }
   };
 
   const handleRetrySingleScene = async (sceneIndex: number) => {
-    if (!createdStory) return;
+    if (!createdStory || activeRetry.current) return;
     const scene = createdStory.scenes[sceneIndex];
-    if (!scene) return;
+    if (!scene || scene.imageStatus === "ready" || !scene.imagePrompt) return;
+    activeRetry.current = true;
     setRetryingSceneId(scene.id);
     try {
+      const latest = await loadPersonalStoryById(createdStory.id);
+      if (!latest) throw new Error("Saved story unavailable");
+      if (latest.scenes.find((item) => item.id === scene.id)?.imageStatus === "ready") {
+        setCreatedStory(latest);
+        return;
+      }
       const imgRes = await generateSceneImageFn({
         data: {
           storyTitle: createdStory.title,
@@ -447,9 +492,18 @@ function ProcessingScreen() {
         );
         toast.success(`Scene ${sceneIndex + 1} illustration ready.`);
       } else {
+        await patchPersonalStoryScene(createdStory.id, scene.id, {
+          imageStatus: "failed",
+          imageError: imgRes.message,
+        });
+        const updated = await loadPersonalStoryById(createdStory.id);
+        if (updated) setCreatedStory(updated);
         toast.error(imgRes.message);
       }
+    } catch {
+      toast.error("Could not retry this illustration. Your original story is still saved.");
     } finally {
+      activeRetry.current = false;
       setRetryingSceneId(null);
     }
   };
@@ -469,31 +523,41 @@ function ProcessingScreen() {
         language: draft.detectedLanguage,
         era: "Personal Voice Recording",
         durationSec: draft.durationSec,
-        summary: "Saved as a personal audio story without AI transcription.",
+        summary: draft.summary ?? "Saved as a personal audio story without AI transcription.",
         tags: ["Personal Audio", draft.detectedLanguage],
         createdAt: new Date().toISOString(),
         isFavorite: false,
         isShared: false,
         audioBlob: draft.audioBlob,
         audioMimeType: draft.mimeType,
-        verbatimTranscript: "",
-        approvedTranscript: "",
-        facts: [],
+        verbatimTranscript: draft.verbatimTranscript ?? "",
+        approvedTranscript: draft.approvedTranscript ?? draft.verbatimTranscript ?? "",
+        facts: draft.facts ?? [],
         visualGuide: "",
-        scenes: [0, 1, 2, 3].map((idx) => ({
-          id: `scene-${idx + 1}`,
-          caption: `Audio Story · Part ${idx + 1} of 4`,
-          originalCaption: `Audio Story · Part ${idx + 1} of 4`,
-          startSec: Number((idx * slice).toFixed(2)),
-          endSec: Number((idx === 3 ? dur : (idx + 1) * slice).toFixed(2)),
-          imagePrompt: "",
-          imageStatus: "fallback",
-        })),
+        scenes: [0, 1, 2, 3].map((idx) => {
+          const startSec = idx * slice;
+          const endSec = (idx + 1) * slice;
+          const segments = draft.segments?.filter(
+            (segment) => segment.startSec >= startSec && segment.startSec < endSec,
+          );
+          const fallback = draft.summary ?? `Audio Story · Part ${idx + 1} of 4`;
+          return {
+            id: `scene-${idx + 1}`,
+            caption: segments?.map((segment) => segment.text).join(" ") || fallback,
+            originalCaption: segments?.map((segment) => segment.originalText).join(" ") || fallback,
+            startSec,
+            endSec,
+            imagePrompt: "",
+            imageStatus: "fallback",
+          };
+        }),
       };
       await persistPersonalStory(newStory);
       await saveDraft(null);
       toast.success("Saved as a personal audio story.");
       void navigate({ to: "/stories/$storyId/play", params: { storyId } });
+    } catch {
+      toast.error("Could not save the audio story. Your draft is still available.");
     } finally {
       setIsSavingAudioOnly(false);
     }
@@ -706,7 +770,7 @@ function ProcessingScreen() {
             </div>
             <p className="mt-2 text-xs text-ink">{errorMessage ?? "Something went wrong."}</p>
             <div className="mt-3 flex flex-col gap-2">
-              {draft && (
+              {draft && !recoveryId && (
                 <button
                   type="button"
                   onClick={() =>
@@ -717,6 +781,21 @@ function ProcessingScreen() {
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span>Try Again</span>
                 </button>
+              )}
+              {draft?.verbatimTranscript && !recoveryId && (
+                <button
+                  type="button"
+                  disabled={isSavingAudioOnly}
+                  onClick={() => void handleSaveAudioOnlyStory()}
+                  className="storybook-pill min-h-[42px] rounded-full px-4 text-xs font-medium text-forest"
+                >
+                  Save as Personal Audio Story
+                </button>
+              )}
+              {recoveryId && (
+                <Link to="/stories" className="text-center text-xs text-forest underline">
+                  Open My Stories
+                </Link>
               )}
               <Link
                 to="/record"
@@ -880,8 +959,8 @@ function ProcessingScreen() {
               “{createdStory.title}” saved
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Some scene illustrations could not be painted. Retry only failed scenes below, or play
-              now with audio-story fallback.
+              Open the story with its original voice and captions. Retry any unfinished illustration
+              below.
             </p>
 
             <div className="mt-3 space-y-2">
@@ -900,7 +979,7 @@ function ProcessingScreen() {
                         : scene.imageError || "Audio-story fallback"}
                     </p>
                   </div>
-                  {scene.imageStatus !== "ready" && (
+                  {scene.imageStatus !== "ready" && scene.imagePrompt && (
                     <button
                       type="button"
                       onClick={() => void handleRetrySingleScene(idx)}
@@ -927,7 +1006,11 @@ function ProcessingScreen() {
               }
               className="mt-3 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground hover:bg-forest"
             >
-              <span>Open Story Player (Audio-Story Fallback)</span>
+              <span>
+                {createdStory.scenes.every((scene) => scene.imageStatus === "ready")
+                  ? "Open Story Player"
+                  : "Open Story Player (Audio-Story Fallback)"}
+              </span>
             </button>
           </section>
         )}
