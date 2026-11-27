@@ -1,0 +1,184 @@
+import type { TranscriptSegment } from "./gemini-types";
+
+const DB_NAME = "yaadein-media-v1";
+const DB_VERSION = 1;
+const DRAFTS_STORE = "drafts";
+const STORIES_STORE = "stories";
+const CURRENT_DRAFT_KEY = "current";
+
+export type SceneImageStatus = "ready" | "generating" | "failed" | "fallback";
+
+export interface PersistedDraftRecord {
+  id: string;
+  audioBlob: Blob;
+  mimeType: string;
+  durationSec: number;
+  source: "recording" | "upload";
+  fileName?: string;
+  detectedLanguage: string;
+  recordedAt: string;
+  verbatimTranscript?: string;
+  approvedTranscript?: string;
+  englishTranslation?: string;
+  summary?: string;
+  facts?: string[];
+  clarifier?: string | null;
+  segments?: TranscriptSegment[];
+  corrected?: boolean;
+}
+
+export interface PersistedSceneRecord {
+  id: string;
+  caption: string;
+  originalCaption: string;
+  startSec: number;
+  endSec: number;
+  imagePrompt: string;
+  imageStatus: SceneImageStatus;
+  imageBlob?: Blob;
+  imageMimeType?: string;
+  imageError?: string;
+}
+
+export interface PersistedPersonalStory {
+  id: string;
+  title: string;
+  storyteller: string;
+  language: string;
+  era: string;
+  durationSec: number;
+  summary: string;
+  tags: string[];
+  createdAt: string;
+  isFavorite: boolean;
+  isShared: boolean;
+  audioBlob: Blob;
+  audioMimeType: string;
+  verbatimTranscript: string;
+  approvedTranscript: string;
+  facts: string[];
+  visualGuide: string;
+  scenes: PersistedSceneRecord[];
+}
+
+function openDb(): Promise<IDBDatabase> {
+  if (typeof indexedDB === "undefined") {
+    return Promise.reject(new Error("IndexedDB is unavailable in this environment."));
+  }
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(DRAFTS_STORE)) {
+        db.createObjectStore(DRAFTS_STORE, { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains(STORIES_STORE)) {
+        db.createObjectStore(STORIES_STORE, { keyPath: "id" });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("Failed to open IndexedDB."));
+  });
+}
+
+function runTx<T>(
+  storeName: string,
+  mode: IDBTransactionMode,
+  fn: (store: IDBObjectStore) => IDBRequest<T>,
+): Promise<T> {
+  return openDb().then(
+    (db) =>
+      new Promise<T>((resolve, reject) => {
+        const tx = db.transaction(storeName, mode);
+        const store = tx.objectStore(storeName);
+        const req = fn(store);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error ?? new Error("IndexedDB request failed."));
+        tx.oncomplete = () => db.close();
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error ?? new Error("IndexedDB transaction failed."));
+        };
+      }),
+  );
+}
+
+export async function saveDraftMedia(
+  draft: Omit<PersistedDraftRecord, "id">,
+): Promise<PersistedDraftRecord> {
+  const record: PersistedDraftRecord = { ...draft, id: CURRENT_DRAFT_KEY };
+  await runTx(DRAFTS_STORE, "readwrite", (store) => store.put(record));
+  return record;
+}
+
+export async function loadDraftMedia(): Promise<PersistedDraftRecord | null> {
+  if (typeof indexedDB === "undefined") return null;
+  try {
+    const result = await runTx<PersistedDraftRecord | undefined>(DRAFTS_STORE, "readonly", (store) =>
+      store.get(CURRENT_DRAFT_KEY),
+    );
+    return result ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearDraftMedia(): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  try {
+    await runTx(DRAFTS_STORE, "readwrite", (store) => store.delete(CURRENT_DRAFT_KEY));
+  } catch {
+    // ignore
+  }
+}
+
+export async function savePersonalStory(story: PersistedPersonalStory): Promise<void> {
+  await runTx(STORIES_STORE, "readwrite", (store) => store.put(story));
+}
+
+export async function loadPersonalStories(): Promise<PersistedPersonalStory[]> {
+  if (typeof indexedDB === "undefined") return [];
+  try {
+    const all = await runTx<PersistedPersonalStory[]>(STORIES_STORE, "readonly", (store) =>
+      store.getAll(),
+    );
+    return [...all].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch {
+    return [];
+  }
+}
+
+export async function loadPersonalStoryById(id: string): Promise<PersistedPersonalStory | null> {
+  if (typeof indexedDB === "undefined") return null;
+  try {
+    const item = await runTx<PersistedPersonalStory | undefined>(STORIES_STORE, "readonly", (store) =>
+      store.get(id),
+    );
+    return item ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updatePersonalStoryFavorite(id: string, isFavorite: boolean): Promise<void> {
+  const existing = await loadPersonalStoryById(id);
+  if (!existing) return;
+  await savePersonalStory({ ...existing, isFavorite });
+}
+
+export async function updatePersonalStoryScene(
+  storyId: string,
+  sceneId: string,
+  patch: Partial<PersistedSceneRecord>,
+): Promise<PersistedPersonalStory | null> {
+  const existing = await loadPersonalStoryById(storyId);
+  if (!existing) return null;
+  const updated: PersistedPersonalStory = {
+    ...existing,
+    scenes: existing.scenes.map((scene) =>
+      scene.id === sceneId ? { ...scene, ...patch } : scene,
+    ),
+  };
+  await savePersonalStory(updated);
+  return updated;
+}

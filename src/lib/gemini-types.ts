@@ -1,0 +1,137 @@
+import { z } from "zod";
+
+export type AiErrorCode =
+  | "AI_NOT_CONFIGURED"
+  | "PAYLOAD_TOO_LARGE"
+  | "INVALID_AUDIO"
+  | "INVALID_INPUT"
+  | "UPSTREAM_TIMEOUT"
+  | "UPSTREAM_ERROR"
+  | "INVALID_RESPONSE"
+  | "IMAGE_GENERATION_FAILED";
+
+export interface AiErrorResult {
+  ok: false;
+  code: AiErrorCode;
+  message: string;
+}
+
+export interface AiStatusResult {
+  configured: boolean;
+  textModel: string;
+  imageModel: string;
+}
+
+export const transcriptSegmentSchema = z.object({
+  startSec: z.number().min(0),
+  endSec: z.number().min(0),
+  text: z.string().min(1),
+  originalText: z.string().min(1),
+});
+
+export type TranscriptSegment = z.infer<typeof transcriptSegmentSchema>;
+
+export const transcriptionPayloadSchema = z.object({
+  detectedLanguage: z.string().min(1).max(60),
+  verbatimTranscript: z.string().min(1).max(20000),
+  englishTranslation: z.string().min(1).max(20000),
+  summary: z.string().min(1).max(2000),
+  facts: z.array(z.string().min(1).max(300)).max(12),
+  clarifier: z.string().min(1).max(400).nullable(),
+  segments: z.array(transcriptSegmentSchema).max(40).default([]),
+});
+
+export type TranscriptionPayload = z.infer<typeof transcriptionPayloadSchema>;
+
+export type TranscribeResult =
+  | { ok: true; data: TranscriptionPayload }
+  | AiErrorResult;
+
+export const correctionPayloadSchema = z.object({
+  approvedTranscript: z.string().min(1).max(20000),
+  englishTranslation: z.string().min(1).max(20000),
+  summary: z.string().min(1).max(2000),
+  facts: z.array(z.string().min(1).max(300)).max(12),
+  correctionTranscript: z.string().max(5000).optional(),
+  segments: z.array(transcriptSegmentSchema).max(40).default([]),
+});
+
+export type CorrectionPayload = z.infer<typeof correctionPayloadSchema>;
+
+export type CorrectionResult =
+  | { ok: true; data: CorrectionPayload }
+  | AiErrorResult;
+
+export const generatedSceneSchema = z.object({
+  id: z.string().min(1).max(64),
+  caption: z.string().min(1).max(600),
+  originalCaption: z.string().min(1).max(600),
+  startSec: z.number().min(0),
+  endSec: z.number().min(0),
+  imagePrompt: z.string().min(1).max(1200),
+});
+
+export type GeneratedScene = z.infer<typeof generatedSceneSchema>;
+
+export const scenePlanPayloadSchema = z.object({
+  title: z.string().min(1).max(120),
+  era: z.string().min(1).max(80),
+  tags: z.array(z.string().min(1).max(40)).min(1).max(5),
+  visualGuide: z.string().min(1).max(1500),
+  scenes: z.array(generatedSceneSchema).length(4),
+});
+
+export type ScenePlanPayload = z.infer<typeof scenePlanPayloadSchema>;
+
+export type ScenePlanResult =
+  | { ok: true; data: ScenePlanPayload }
+  | AiErrorResult;
+
+export type SceneImageResult =
+  | { ok: true; mimeType: string; imageBase64: string }
+  | AiErrorResult;
+
+export const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
+export const MAX_AUDIO_BASE64_CHARS = Math.ceil((MAX_AUDIO_BYTES * 4) / 3) + 64;
+
+export function normalizeSceneTimings(
+  scenes: GeneratedScene[],
+  totalDurationSec: number,
+): GeneratedScene[] {
+  const safeTotal = Math.max(4, Number.isFinite(totalDurationSec) ? totalDurationSec : 16);
+  const count = scenes.length;
+  if (count === 0) return [];
+
+  const validAnchors = scenes.every(
+    (s, idx) =>
+      Number.isFinite(s.startSec) &&
+      Number.isFinite(s.endSec) &&
+      s.startSec >= 0 &&
+      s.endSec > s.startSec &&
+      s.endSec <= safeTotal + 1 &&
+      (idx === 0 || s.startSec >= (scenes[idx - 1]?.startSec ?? 0)),
+  );
+
+  if (validAnchors) {
+    return scenes.map((scene, idx) => {
+      const startSec = idx === 0 ? 0 : Math.min(scene.startSec, safeTotal - 0.5);
+      const nextStart = scenes[idx + 1]?.startSec;
+      const endSec =
+        idx === count - 1
+          ? safeTotal
+          : Math.max(startSec + 0.5, Math.min(nextStart ?? scene.endSec, safeTotal));
+      return {
+        ...scene,
+        startSec: Number(startSec.toFixed(2)),
+        endSec: Number(endSec.toFixed(2)),
+      };
+    });
+  }
+
+  const slice = safeTotal / count;
+  return scenes.map((scene, idx) => ({
+    ...scene,
+    startSec: Number((idx * slice).toFixed(2)),
+    endSec: Number((idx === count - 1 ? safeTotal : (idx + 1) * slice).toFixed(2)),
+  }));
+}

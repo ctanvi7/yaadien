@@ -1,13 +1,44 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { INITIAL_STORIES, type StoryItem } from "./story-data";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  clearDraftMedia,
+  loadDraftMedia,
+  loadPersonalStories,
+  saveDraftMedia,
+  savePersonalStory,
+  updatePersonalStoryFavorite,
+  updatePersonalStoryScene,
+  type PersistedDraftRecord,
+  type PersistedPersonalStory,
+  type PersistedSceneRecord,
+} from "./media-db";
+import { INITIAL_STORIES, type StoryItem, type StoryScene } from "./story-data";
 
 export interface RecordedDraft {
+  audioBlob: Blob;
+  mimeType: string;
   durationSec: number;
+  source: "recording" | "upload";
+  fileName?: string;
   detectedLanguage: string;
-  audioUrl: string | null;
-  summary: string;
-  corrected: boolean;
+  audioUrl: string;
   recordedAt: string;
+  verbatimTranscript?: string;
+  approvedTranscript?: string;
+  englishTranslation?: string;
+  summary?: string;
+  facts?: string[];
+  clarifier?: string | null;
+  segments?: PersistedDraftRecord["segments"];
+  corrected?: boolean;
 }
 
 export interface StorybookSettings {
@@ -37,29 +68,145 @@ const STORAGE_KEYS = {
 
 interface StorybookContextValue {
   stories: StoryItem[];
+  storiesReady: boolean;
   settings: StorybookSettings;
   draft: RecordedDraft | null;
+  draftReady: boolean;
   toggleFavorite: (storyId: string) => void;
   updateSettings: (patch: Partial<StorybookSettings>) => void;
-  saveDraft: (draft: RecordedDraft | null) => void;
-  applyDraftCorrection: (updatedSummary: string) => void;
+  saveDraft: (draft: Omit<PersistedDraftRecord, "id"> | null) => Promise<void>;
+  patchDraft: (patch: Partial<Omit<PersistedDraftRecord, "id">>) => Promise<void>;
+  persistPersonalStory: (story: PersistedPersonalStory) => Promise<void>;
+  patchPersonalStoryScene: (
+    storyId: string,
+    sceneId: string,
+    patch: Partial<PersistedSceneRecord>,
+  ) => Promise<void>;
   getStoryById: (id: string) => StoryItem | undefined;
 }
 
 const StorybookContext = createContext<StorybookContextValue | null>(null);
 
+function hydratePersonalStory(
+  record: PersistedPersonalStory,
+  registerUrl: (url: string) => void,
+): StoryItem {
+  const audioUrl = URL.createObjectURL(record.audioBlob);
+  registerUrl(audioUrl);
+
+  const scenes: StoryScene[] = record.scenes.map((scene) => {
+    let image = "";
+    if (scene.imageBlob && scene.imageStatus === "ready") {
+      image = URL.createObjectURL(scene.imageBlob);
+      registerUrl(image);
+    }
+    return {
+      id: scene.id,
+      image,
+      caption: scene.caption,
+      originalCaption: scene.originalCaption,
+      startSec: scene.startSec,
+      endSec: scene.endSec,
+      imagePrompt: scene.imagePrompt,
+      imageStatus: scene.imageStatus,
+      ...(scene.imageError ? { imageError: scene.imageError } : {}),
+    };
+  });
+
+  const firstReadyImage = scenes.find((s) => s.image)?.image ?? "";
+
+  return {
+    id: record.id,
+    title: record.title,
+    storyteller: record.storyteller,
+    language: record.language,
+    era: record.era,
+    durationSec: record.durationSec,
+    coverImage: firstReadyImage,
+    summary: record.summary,
+    tags: record.tags,
+    collectionId: "grandmas-childhood",
+    isFavorite: record.isFavorite,
+    isShared: record.isShared,
+    isSample: false,
+    audioUrl,
+    audioMimeType: record.audioMimeType,
+    verbatimTranscript: record.verbatimTranscript,
+    approvedTranscript: record.approvedTranscript,
+    facts: record.facts,
+    visualGuide: record.visualGuide,
+    createdAt: record.createdAt,
+    scenes,
+  };
+}
+
 export function StorybookProvider({ children }: { children: ReactNode }) {
-  const [stories, setStories] = useState<StoryItem[]>(INITIAL_STORIES);
+  const [sampleStories, setSampleStories] = useState<StoryItem[]>(INITIAL_STORIES);
+  const [personalStories, setPersonalStories] = useState<StoryItem[]>([]);
   const [settings, setSettings] = useState<StorybookSettings>(DEFAULT_SETTINGS);
   const [draft, setDraft] = useState<RecordedDraft | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const [storiesReady, setStoriesReady] = useState(false);
+  const [draftReady, setDraftReady] = useState(false);
+
+  const personalUrlsRef = useRef<string[]>([]);
+  const draftUrlRef = useRef<string | null>(null);
+
+  const revokePersonalUrls = useCallback(() => {
+    for (const url of personalUrlsRef.current) {
+      URL.revokeObjectURL(url);
+    }
+    personalUrlsRef.current = [];
+  }, []);
+
+  const setHydratedPersonalRecords = useCallback(
+    (records: PersistedPersonalStory[]) => {
+      revokePersonalUrls();
+      const nextUrls: string[] = [];
+      const hydratedList = records.map((rec) =>
+        hydratePersonalStory(rec, (url) => nextUrls.push(url)),
+      );
+      personalUrlsRef.current = nextUrls;
+      setPersonalStories(hydratedList);
+    },
+    [revokePersonalUrls],
+  );
+
+  const applyDraftRecord = useCallback((record: PersistedDraftRecord | null) => {
+    if (draftUrlRef.current) {
+      URL.revokeObjectURL(draftUrlRef.current);
+      draftUrlRef.current = null;
+    }
+    if (!record) {
+      setDraft(null);
+      return;
+    }
+    const audioUrl = URL.createObjectURL(record.audioBlob);
+    draftUrlRef.current = audioUrl;
+    setDraft({
+      ...record,
+      audioUrl,
+    });
+  }, []);
 
   useEffect(() => {
+    let cancelled = false;
     try {
       const rawStories = window.localStorage.getItem(STORAGE_KEYS.stories);
       if (rawStories) {
         const parsed = JSON.parse(rawStories) as StoryItem[];
-        if (Array.isArray(parsed)) setStories(parsed);
+        if (Array.isArray(parsed)) {
+          // Preserve saved favorites/shared state on bundled sample stories
+          const byId = new Map(parsed.map((item) => [item.id, item]));
+          setSampleStories(
+            INITIAL_STORIES.map((base) => {
+              const saved = byId.get(base.id);
+              return saved
+                ? { ...base, isFavorite: Boolean(saved.isFavorite), isShared: Boolean(saved.isShared), isSample: true }
+                : base;
+            }),
+          );
+        }
       }
       const rawSettings = window.localStorage.getItem(STORAGE_KEYS.settings);
       if (rawSettings) {
@@ -70,16 +217,33 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
       // ignore malformed storage
     }
     setHydrated(true);
-  }, []);
+
+    void Promise.all([loadPersonalStories(), loadDraftMedia()]).then(([records, savedDraft]) => {
+      if (cancelled) return;
+      setHydratedPersonalRecords(records);
+      applyDraftRecord(savedDraft);
+      setStoriesReady(true);
+      setDraftReady(true);
+    });
+
+    return () => {
+      cancelled = true;
+      revokePersonalUrls();
+      if (draftUrlRef.current) {
+        URL.revokeObjectURL(draftUrlRef.current);
+        draftUrlRef.current = null;
+      }
+    };
+  }, [applyDraftRecord, revokePersonalUrls, setHydratedPersonalRecords]);
 
   useEffect(() => {
     if (!hydrated) return;
     try {
-      window.localStorage.setItem(STORAGE_KEYS.stories, JSON.stringify(stories));
+      window.localStorage.setItem(STORAGE_KEYS.stories, JSON.stringify(sampleStories));
     } catch {
       // ignore quota errors
     }
-  }, [stories, hydrated]);
+  }, [sampleStories, hydrated]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -90,49 +254,113 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
     }
   }, [settings, hydrated]);
 
-  const toggleFavorite = (storyId: string) => {
-    setStories((prev) =>
+  const stories = useMemo(
+    () => [...personalStories, ...sampleStories],
+    [personalStories, sampleStories],
+  );
+
+  const toggleFavorite = useCallback((storyId: string) => {
+    const isPersonal = personalStories.some((s) => s.id === storyId);
+    if (isPersonal) {
+      setPersonalStories((prev) =>
+        prev.map((story) => {
+          if (story.id !== storyId) return story;
+          const nextFav = !story.isFavorite;
+          void updatePersonalStoryFavorite(storyId, nextFav);
+          return { ...story, isFavorite: nextFav };
+        }),
+      );
+      return;
+    }
+    setSampleStories((prev) =>
       prev.map((story) =>
         story.id === storyId ? { ...story, isFavorite: !story.isFavorite } : story,
       ),
     );
-  };
+  }, [personalStories]);
 
-  const updateSettings = (patch: Partial<StorybookSettings>) => {
+  const updateSettings = useCallback((patch: Partial<StorybookSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
-  };
+  }, []);
 
-  const saveDraft = (next: RecordedDraft | null) => {
-    setDraft(next);
-  };
+  const saveDraft = useCallback(
+    async (next: Omit<PersistedDraftRecord, "id"> | null) => {
+      if (!next) {
+        await clearDraftMedia();
+        applyDraftRecord(null);
+        return;
+      }
+      const saved = await saveDraftMedia(next);
+      applyDraftRecord(saved);
+    },
+    [applyDraftRecord],
+  );
 
-  const applyDraftCorrection = (updatedSummary: string) => {
-    setDraft((prev) =>
-      prev
-        ? { ...prev, summary: updatedSummary, corrected: true }
-        : {
-            durationSec: 46,
-            detectedLanguage: "Kannada",
-            audioUrl: null,
-            summary: updatedSummary,
-            corrected: true,
-            recordedAt: new Date().toISOString(),
-          },
-    );
-  };
+  const patchDraft = useCallback(
+    async (patch: Partial<Omit<PersistedDraftRecord, "id">>) => {
+      const existing = await loadDraftMedia();
+      if (!existing) return;
+      const merged: Omit<PersistedDraftRecord, "id"> = {
+        audioBlob: existing.audioBlob,
+        mimeType: existing.mimeType,
+        durationSec: existing.durationSec,
+        source: existing.source,
+        detectedLanguage: existing.detectedLanguage,
+        recordedAt: existing.recordedAt,
+        ...(existing.fileName ? { fileName: existing.fileName } : {}),
+        ...(existing.verbatimTranscript ? { verbatimTranscript: existing.verbatimTranscript } : {}),
+        ...(existing.approvedTranscript ? { approvedTranscript: existing.approvedTranscript } : {}),
+        ...(existing.englishTranslation ? { englishTranslation: existing.englishTranslation } : {}),
+        ...(existing.summary ? { summary: existing.summary } : {}),
+        ...(existing.facts ? { facts: existing.facts } : {}),
+        ...(existing.clarifier !== undefined ? { clarifier: existing.clarifier } : {}),
+        ...(existing.segments ? { segments: existing.segments } : {}),
+        ...(existing.corrected !== undefined ? { corrected: existing.corrected } : {}),
+        ...patch,
+      };
+      const saved = await saveDraftMedia(merged);
+      applyDraftRecord(saved);
+    },
+    [applyDraftRecord],
+  );
 
-  const getStoryById = (id: string) => stories.find((s) => s.id === id);
+  const persistPersonalStory = useCallback(
+    async (story: PersistedPersonalStory) => {
+      await savePersonalStory(story);
+      const records = await loadPersonalStories();
+      setHydratedPersonalRecords(records);
+    },
+    [setHydratedPersonalRecords],
+  );
+
+  const patchPersonalStoryScene = useCallback(
+    async (storyId: string, sceneId: string, patch: Partial<PersistedSceneRecord>) => {
+      await updatePersonalStoryScene(storyId, sceneId, patch);
+      const records = await loadPersonalStories();
+      setHydratedPersonalRecords(records);
+    },
+    [setHydratedPersonalRecords],
+  );
+
+  const getStoryById = useCallback(
+    (id: string) => stories.find((s) => s.id === id),
+    [stories],
+  );
 
   return (
     <StorybookContext.Provider
       value={{
         stories,
+        storiesReady,
         settings,
         draft,
+        draftReady,
         toggleFavorite,
         updateSettings,
         saveDraft,
-        applyDraftCorrection,
+        patchDraft,
+        persistPersonalStory,
+        patchPersonalStoryScene,
         getStoryById,
       }}
     >

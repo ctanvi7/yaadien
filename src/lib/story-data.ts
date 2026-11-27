@@ -1,3 +1,5 @@
+import type { SceneImageStatus } from "./media-db";
+
 export interface StoryScene {
   id: string;
   image: string;
@@ -5,6 +7,9 @@ export interface StoryScene {
   originalCaption: string;
   startSec: number;
   endSec: number;
+  imagePrompt?: string;
+  imageStatus?: SceneImageStatus;
+  imageError?: string;
 }
 
 export interface StoryItem {
@@ -20,6 +25,14 @@ export interface StoryItem {
   collectionId: string;
   isFavorite: boolean;
   isShared: boolean;
+  isSample?: boolean;
+  audioUrl?: string;
+  audioMimeType?: string;
+  verbatimTranscript?: string;
+  approvedTranscript?: string;
+  facts?: string[];
+  visualGuide?: string;
+  createdAt?: string;
   hasThenAndNow?: boolean;
   thenImage?: string;
   nowImage?: string;
@@ -70,6 +83,7 @@ export const INITIAL_STORIES: StoryItem[] = [
     collectionId: "grandmas-childhood",
     isFavorite: true,
     isShared: true,
+    isSample: true,
     hasThenAndNow: true,
     thenImage: "/illustrations/paper-boats-rain.png",
     nowImage: "/illustrations/then-now-together.png",
@@ -122,6 +136,7 @@ export const INITIAL_STORIES: StoryItem[] = [
     collectionId: "our-festivals",
     isFavorite: false,
     isShared: true,
+    isSample: true,
     scenes: [
       {
         id: "dm-1",
@@ -162,6 +177,7 @@ export const INITIAL_STORIES: StoryItem[] = [
     collectionId: "funny-moments",
     isFavorite: false,
     isShared: false,
+    isSample: true,
     scenes: [
       {
         id: "gt-1",

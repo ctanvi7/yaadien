@@ -1,10 +1,28 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { ArrowRight, ChevronLeft, Mic, Play, Square, Volume2, X } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowRight,
+  ChevronLeft,
+  Mic,
+  Pause,
+  Play,
+  RotateCcw,
+  Square,
+  Upload,
+  Volume2,
+  X,
+} from "lucide-react";
 import { motion } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { toast } from "sonner";
 import { BotanicalCornerFlourish, StorybookShell } from "@/components/StorybookChrome";
 import { playWarmChime, speakGentleLine, stopSpeaking } from "@/lib/audio-engine";
+import {
+  measureAudioDuration,
+  normalizeAudioMimeType,
+  pickSupportedAudioMimeType,
+} from "@/lib/audio-utils";
+import { MAX_AUDIO_BYTES } from "@/lib/gemini-types";
 import { formatTimecode } from "@/lib/story-data";
 import { useStorybook } from "@/lib/storybook-store";
 
@@ -13,6 +31,17 @@ const WAVEFORM_BARS = [
 ];
 
 const LANGUAGE_CHOICES = ["Auto Detect", "Kannada", "Hindi", "English"] as const;
+
+type CaptureState = "idle" | "recording" | "paused" | "processing-audio" | "ready";
+
+interface CapturedAudio {
+  blob: Blob;
+  mimeType: string;
+  durationSec: number;
+  url: string;
+  source: "recording" | "upload";
+  fileName?: string;
+}
 
 export const Route = createFileRoute("/record")({
   head: () => ({
@@ -38,26 +67,58 @@ function RecordMemoryScreen() {
   const navigate = useNavigate();
   const { settings, updateSettings, saveDraft } = useStorybook();
 
-  const [isRecording, setIsRecording] = useState(false);
+  const [captureState, setCaptureState] = useState<CaptureState>("idle");
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [hasRecorded, setHasRecorded] = useState(false);
   const [isPreviewing, setIsPreviewing] = useState(false);
-  const [recordedAudioUrl, setRecordedAudioUrl] = useState<string | null>(null);
+  const [captured, setCaptured] = useState<CapturedAudio | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [detectedLang, setDetectedLang] = useState<string>(
     settings.selectedInputLanguage === "Auto Detect" ? "Kannada" : settings.selectedInputLanguage,
   );
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const activeElapsedMsRef = useRef(0);
+  const segmentStartMsRef = useRef<number | null>(null);
+  const capturedUrlRef = useRef<string | null>(null);
+
+  const stopMediaTracks = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+  }, []);
+
+  const replaceCaptured = useCallback((next: CapturedAudio | null) => {
+    if (audioElRef.current) {
+      audioElRef.current.pause();
+      audioElRef.current.src = "";
+      audioElRef.current = null;
+    }
+    setIsPreviewing(false);
+    if (capturedUrlRef.current) {
+      URL.revokeObjectURL(capturedUrlRef.current);
+      capturedUrlRef.current = null;
+    }
+    if (next) {
+      capturedUrlRef.current = next.url;
+    }
+    setCaptured(next);
+  }, []);
 
   useEffect(() => {
-    if (!isRecording) return;
+    if (captureState !== "recording") return;
     const interval = window.setInterval(() => {
-      setElapsedSec((s) => s + 1);
-    }, 1000);
+      const runningMs =
+        segmentStartMsRef.current !== null ? Date.now() - segmentStartMsRef.current : 0;
+      setElapsedSec(Math.floor((activeElapsedMsRef.current + runningMs) / 1000));
+    }, 250);
     return () => window.clearInterval(interval);
-  }, [isRecording]);
+  }, [captureState]);
 
   useEffect(() => {
     return () => {
@@ -65,15 +126,86 @@ function RecordMemoryScreen() {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
         mediaRecorderRef.current.stop();
       }
+      stopMediaTracks();
+      if (audioElRef.current) {
+        audioElRef.current.pause();
+        audioElRef.current.src = "";
+      }
+      if (capturedUrlRef.current) {
+        URL.revokeObjectURL(capturedUrlRef.current);
+        capturedUrlRef.current = null;
+      }
     };
-  }, []);
+  }, [stopMediaTracks]);
+
+  const finalizeAudioBlob = useCallback(
+    async (
+      blob: Blob,
+      rawMime: string | undefined,
+      source: "recording" | "upload",
+      fallbackSec?: number,
+      fileName?: string,
+    ) => {
+      setCaptureState("processing-audio");
+      setErrorMessage(null);
+
+      if (blob.size === 0) {
+        replaceCaptured(null);
+        setCaptureState("idle");
+        setErrorMessage("No audio was captured. Please record again or upload an audio file.");
+        return;
+      }
+      if (blob.size > MAX_AUDIO_BYTES) {
+        replaceCaptured(null);
+        setCaptureState("idle");
+        setErrorMessage("Audio file is larger than 12 MB. Please record a shorter clip or choose a smaller file.");
+        return;
+      }
+
+      const mimeType = normalizeAudioMimeType(rawMime || blob.type, fileName);
+      const normalizedBlob = blob.type === mimeType ? blob : new Blob([blob], { type: mimeType });
+
+      try {
+        const durationSec = await measureAudioDuration(normalizedBlob, fallbackSec);
+        if (!Number.isFinite(durationSec) || durationSec <= 0) {
+          throw new Error("Could not determine playable audio duration.");
+        }
+        const url = URL.createObjectURL(normalizedBlob);
+        replaceCaptured({
+          blob: normalizedBlob,
+          mimeType,
+          durationSec,
+          url,
+          source,
+          ...(fileName ? { fileName } : {}),
+        });
+        setElapsedSec(Math.round(durationSec));
+        setCaptureState("ready");
+        toast.success(
+          source === "upload"
+            ? "Audio file ready to preview and continue."
+            : "Memory voice recording captured safely.",
+        );
+      } catch (err) {
+        replaceCaptured(null);
+        setCaptureState("idle");
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : "This audio could not be played. Please try recording again or uploading another audio file.",
+        );
+      }
+    },
+    [replaceCaptured],
+  );
 
   const startRecording = async () => {
     stopSpeaking();
-    setIsPreviewing(false);
+    setErrorMessage(null);
+    replaceCaptured(null);
     setElapsedSec(0);
-    setHasRecorded(false);
-    playWarmChime();
+    activeElapsedMsRef.current = 0;
+    segmentStartMsRef.current = null;
 
     if (settings.selectedInputLanguage === "Auto Detect") {
       setDetectedLang("Kannada");
@@ -81,84 +213,189 @@ function RecordMemoryScreen() {
       setDetectedLang(settings.selectedInputLanguage);
     }
 
-    // Attempt real microphone capture; gracefully fall back to demo voice capture if unavailable
-    if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const recorder = new MediaRecorder(stream);
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setErrorMessage(
+        "Microphone recording is not supported in this browser. You can upload an audio file below instead.",
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const preferredMime = pickSupportedAudioMimeType();
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+      chunksRef.current = [];
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          chunksRef.current.push(e.data);
+        }
+      };
+
+      recorder.onerror = () => {
+        stopMediaTracks();
+        setCaptureState("idle");
+        setErrorMessage("Recording encountered an error. Please try again or upload an audio file.");
+      };
+
+      recorder.onstop = () => {
+        stopMediaTracks();
+        const actualMime = recorder.mimeType || preferredMime || chunksRef.current[0]?.type || "audio/webm";
+        const rawBlob = new Blob(chunksRef.current, { type: actualMime });
         chunksRef.current = [];
-        recorder.ondataavailable = (e) => {
-          if (e.data.size > 0) chunksRef.current.push(e.data);
-        };
-        recorder.onstop = () => {
-          const blob = new Blob(chunksRef.current, { type: "audio/webm" });
-          const url = URL.createObjectURL(blob);
-          setRecordedAudioUrl(url);
-          stream.getTracks().forEach((t) => t.stop());
-        };
-        recorder.start();
-        mediaRecorderRef.current = recorder;
-      } catch {
-        // Permission denied or headless browser — continue in gentle demo capture mode
-        setRecordedAudioUrl(null);
+        const fallbackSec = activeElapsedMsRef.current > 0 ? activeElapsedMsRef.current / 1000 : undefined;
+        void finalizeAudioBlob(rawBlob, actualMime, "recording", fallbackSec);
+      };
+
+      playWarmChime();
+      recorder.start(250);
+      mediaRecorderRef.current = recorder;
+      segmentStartMsRef.current = Date.now();
+      setCaptureState("recording");
+    } catch (err) {
+      stopMediaTracks();
+      setCaptureState("idle");
+      const name = err instanceof Error ? err.name : "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+        setErrorMessage(
+          "Microphone permission was denied. Allow microphone access or upload a recorded audio file below.",
+        );
+      } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+        setErrorMessage(
+          "No microphone was detected on this device. You can upload a recorded audio file below.",
+        );
+      } else {
+        setErrorMessage(
+          "Could not start microphone recording. You can upload a recorded audio file below.",
+        );
       }
     }
-    setIsRecording(true);
+  };
+
+  const pauseRecording = () => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state !== "recording") return;
+    if (typeof recorder.pause !== "function") {
+      setErrorMessage("Pause is not supported by this browser. Tap Stop when finished.");
+      return;
+    }
+    try {
+      recorder.pause();
+      if (segmentStartMsRef.current !== null) {
+        activeElapsedMsRef.current += Date.now() - segmentStartMsRef.current;
+        segmentStartMsRef.current = null;
+      }
+      setElapsedSec(Math.floor(activeElapsedMsRef.current / 1000));
+      setCaptureState("paused");
+    } catch {
+      setErrorMessage("Could not pause recording on this device.");
+    }
+  };
+
+  const resumeRecording = () => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state !== "paused") return;
+    try {
+      recorder.resume();
+      segmentStartMsRef.current = Date.now();
+      setCaptureState("recording");
+    } catch {
+      setErrorMessage("Could not resume recording on this device.");
+    }
   };
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-      mediaRecorderRef.current.stop();
+    const recorder = mediaRecorderRef.current;
+    if (segmentStartMsRef.current !== null) {
+      activeElapsedMsRef.current += Date.now() - segmentStartMsRef.current;
+      segmentStartMsRef.current = null;
     }
-    setIsRecording(false);
-    setHasRecorded(true);
-    if (elapsedSec < 2) setElapsedSec(18);
-    toast.success("Memory voice recording saved safely.");
+    if (recorder && recorder.state !== "inactive") {
+      setCaptureState("processing-audio");
+      recorder.stop();
+    } else {
+      stopMediaTracks();
+      setCaptureState("idle");
+    }
   };
 
   const handleMicTap = () => {
-    if (isRecording) {
+    if (captureState === "recording" || captureState === "paused") {
       stopRecording();
-    } else {
+    } else if (captureState !== "processing-audio") {
       void startRecording();
     }
   };
 
+  const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    stopSpeaking();
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+    }
+    stopMediaTracks();
+    void finalizeAudioBlob(file, file.type, "upload", undefined, file.name);
+  };
+
   const handlePreview = () => {
+    if (!captured) return;
     if (isPreviewing) {
       audioElRef.current?.pause();
-      stopSpeaking();
       setIsPreviewing(false);
       return;
     }
+    stopSpeaking();
+    const audio = new Audio(captured.url);
+    audioElRef.current = audio;
+    audio.onended = () => setIsPreviewing(false);
+    audio.onerror = () => {
+      setIsPreviewing(false);
+      setErrorMessage("Could not play back this audio file.");
+    };
     setIsPreviewing(true);
-    if (recordedAudioUrl) {
-      const audio = new Audio(recordedAudioUrl);
-      audioElRef.current = audio;
-      audio.onended = () => setIsPreviewing(false);
-      audio.play().catch(() => setIsPreviewing(false));
-    } else {
-      speakGentleLine(
-        "When I was your age, during the July monsoons, we used to fold old newspapers into little white paper boats and race them down the rain-filled lane.",
-        () => setIsPreviewing(false),
-      );
+    audio.play().catch(() => {
+      setIsPreviewing(false);
+      setErrorMessage("Audio playback was blocked. Tap Preview again to listen.");
+    });
+  };
+
+  const handleContinueToProcessing = async () => {
+    if (!captured || captureState !== "ready" || isSavingDraft) return;
+    stopSpeaking();
+    audioElRef.current?.pause();
+    setIsPreviewing(false);
+    setIsSavingDraft(true);
+    try {
+      await saveDraft({
+        audioBlob: captured.blob,
+        mimeType: captured.mimeType,
+        durationSec: captured.durationSec,
+        source: captured.source,
+        ...(captured.fileName ? { fileName: captured.fileName } : {}),
+        detectedLanguage: detectedLang,
+        recordedAt: new Date().toISOString(),
+      });
+      void navigate({ to: "/processing", search: { submit: "1" } });
+    } catch {
+      setErrorMessage("Could not save your audio draft locally. Please check browser storage.");
+    } finally {
+      setIsSavingDraft(false);
     }
   };
 
-  const handleContinueToProcessing = () => {
-    if (isRecording) stopRecording();
-    stopSpeaking();
-    saveDraft({
-      durationSec: Math.max(elapsedSec, 18),
-      detectedLanguage: detectedLang,
-      audioUrl: recordedAudioUrl,
-      summary:
-        "Ajji remembers making paper boats with her cousin during the July monsoons and racing them past the village tiled houses.",
-      corrected: false,
-      recordedAt: new Date().toISOString(),
-    });
-    void navigate({ to: "/processing" });
-  };
+  const isRecording = captureState === "recording";
+  const isPaused = captureState === "paused";
+  const isActive = isRecording || isPaused;
+  const canContinue = captureState === "ready" && captured !== null && !isSavingDraft;
 
   return (
     <StorybookShell className="overflow-hidden">
@@ -234,8 +471,8 @@ function RecordMemoryScreen() {
         </div>
 
         {/* Oversized sage-green microphone button */}
-        <div className="my-4 flex flex-col items-center">
-          <div className="relative flex h-48 w-48 items-center justify-center">
+        <div className="my-3 flex flex-col items-center">
+          <div className="relative flex h-44 w-44 items-center justify-center">
             <motion.span
               aria-hidden="true"
               animate={
@@ -259,10 +496,11 @@ function RecordMemoryScreen() {
             <button
               type="button"
               onClick={handleMicTap}
-              aria-label={isRecording ? "Stop recording memory" : "Tap to record memory"}
-              className="relative z-10 flex h-32 w-32 items-center justify-center rounded-full bg-forest text-primary-foreground shadow-lg transition-transform hover:scale-[1.02] active:scale-95"
+              disabled={captureState === "processing-audio"}
+              aria-label={isActive ? "Stop recording memory" : "Tap to record memory"}
+              className="relative z-10 flex h-32 w-32 items-center justify-center rounded-full bg-forest text-primary-foreground shadow-lg transition-transform hover:scale-[1.02] active:scale-95 disabled:opacity-60"
             >
-              {isRecording ? (
+              {isActive ? (
                 <Square className="h-10 w-10 fill-current" />
               ) : (
                 <Mic className="h-12 w-12 stroke-[1.8]" />
@@ -273,23 +511,62 @@ function RecordMemoryScreen() {
           <p className="mt-2 font-serif text-xl font-medium text-ink">
             {isRecording
               ? `Listening... ${formatTimecode(elapsedSec)}`
-              : hasRecorded
-                ? `Memory captured (${formatTimecode(elapsedSec)})`
-                : "Tap to record"}
+              : isPaused
+                ? `Paused · ${formatTimecode(elapsedSec)}`
+                : captureState === "processing-audio"
+                  ? "Checking audio..."
+                  : captured
+                    ? `Ready (${formatTimecode(captured.durationSec)})`
+                    : "Tap to record"}
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {isRecording
-              ? `Auto-detected: ${detectedLang} · Speak naturally`
-              : settings.familyHelperMode
-                ? "Helper tip: Sit close and let them speak without rushing"
-                : "No typing needed — your original voice is preserved"}
+              ? `Language hint: ${detectedLang} · Speak naturally`
+              : isPaused
+                ? "Tap Resume to continue or Stop when finished"
+                : captured?.fileName
+                  ? `Uploaded: ${captured.fileName}`
+                  : settings.familyHelperMode
+                    ? "Helper tip: Sit close and let them speak without rushing"
+                    : "No typing needed — your original voice is preserved"}
           </p>
+
+          {isActive && (
+            <div className="mt-2.5 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={isPaused ? resumeRecording : pauseRecording}
+                className="storybook-pill inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-4 text-xs font-medium text-forest"
+              >
+                {isPaused ? <Play className="h-3.5 w-3.5 fill-current" /> : <Pause className="h-3.5 w-3.5" />}
+                <span>{isPaused ? "Resume" : "Pause"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={stopRecording}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-forest px-4 text-xs font-medium text-primary-foreground"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span>Finish</span>
+              </button>
+            </div>
+          )}
         </div>
+
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mb-2 flex w-full max-w-[320px] items-start gap-2 rounded-2xl border border-terracotta/40 bg-parchment-deep/95 px-3.5 py-2.5 text-left text-xs text-ink"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-terracotta" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
 
         {/* Decorative watercolor sound waveform */}
         <div
           aria-hidden="true"
-          className="flex h-14 w-full max-w-[270px] items-center justify-center gap-1"
+          className="flex h-12 w-full max-w-[270px] items-center justify-center gap-1"
         >
           {WAVEFORM_BARS.map((height, idx) => (
             <motion.span
@@ -316,12 +593,13 @@ function RecordMemoryScreen() {
         </div>
 
         {/* Bottom controls: Preview + Turn into Story */}
-        <div className="mt-4 flex w-full max-w-[290px] flex-col items-center gap-3">
+        <div className="mt-3 flex w-full max-w-[310px] flex-col items-center gap-2.5">
           <div className="flex w-full items-center justify-center gap-3">
             <button
               type="button"
               onClick={handlePreview}
-              className="storybook-pill inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full px-5 text-sm font-medium text-ink transition-transform active:scale-95"
+              disabled={!captured || isActive}
+              className="storybook-pill inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full px-4 text-sm font-medium text-ink transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {isPreviewing ? (
                 <Square className="h-3.5 w-3.5 fill-forest text-forest" />
@@ -333,12 +611,57 @@ function RecordMemoryScreen() {
 
             <button
               type="button"
-              onClick={handleContinueToProcessing}
-              className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground shadow-sm transition-transform hover:bg-forest active:scale-95"
+              onClick={() => void handleContinueToProcessing()}
+              disabled={!canContinue}
+              className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground shadow-sm transition-transform hover:bg-forest active:scale-95 disabled:cursor-not-allowed disabled:opacity-45"
             >
-              <span>{hasRecorded ? "Continue" : "Use Sample"}</span>
+              <span>{isSavingDraft ? "Saving..." : "Continue"}</span>
               <ArrowRight className="h-4 w-4 shrink-0" />
             </button>
+          </div>
+
+          <div className="flex w-full items-center justify-between gap-2 pt-0.5 text-xs">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="audio/*"
+              onChange={handleFileUpload}
+              className="hidden"
+              aria-label="Upload audio file"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isActive}
+              className="inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-parchment/85 px-3 py-1.5 font-medium text-forest transition-colors hover:bg-parchment-deep disabled:opacity-45"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>Upload Audio</span>
+            </button>
+
+            {captured ? (
+              <button
+                type="button"
+                onClick={() => {
+                  replaceCaptured(null);
+                  setElapsedSec(0);
+                  setCaptureState("idle");
+                  setErrorMessage(null);
+                }}
+                className="inline-flex items-center gap-1 text-muted-foreground hover:text-forest"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Clear</span>
+              </button>
+            ) : (
+              <Link
+                to="/stories/$storyId/play"
+                params={{ storyId: "paper-boats" }}
+                className="font-medium text-muted-foreground underline-offset-4 hover:text-forest hover:underline"
+              >
+                Try Sample Story →
+              </Link>
+            )}
           </div>
         </div>
       </main>

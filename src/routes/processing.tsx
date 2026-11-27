@@ -1,10 +1,39 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { Check, CheckCircle2, Mic, Sparkles, Volume2 } from "lucide-react";
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Mic,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Square,
+  Volume2,
+} from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { StorybookShell } from "@/components/StorybookChrome";
 import { speakGentleLine, stopSpeaking } from "@/lib/audio-engine";
+import {
+  base64ToBlob,
+  blobToBase64,
+  normalizeAudioMimeType,
+  pickSupportedAudioMimeType,
+} from "@/lib/audio-utils";
+import {
+  applyMemoryCorrectionFn,
+  generateSceneImageFn,
+  generateStoryScenesFn,
+  getAiStatusFn,
+  transcribeMemoryFn,
+} from "@/lib/gemini.functions";
+import type { AiStatusResult, TranscriptSegment } from "@/lib/gemini-types";
+import type { PersistedPersonalStory, PersistedSceneRecord } from "@/lib/media-db";
+import { formatTimecode } from "@/lib/story-data";
 import { useStorybook } from "@/lib/storybook-store";
 
 const PROCESSING_STEPS = [
@@ -13,7 +42,20 @@ const PROCESSING_STEPS = [
   "Adding beautiful illustrations",
 ];
 
+type Stage =
+  | "checking"
+  | "ready-to-submit"
+  | "transcribing"
+  | "review"
+  | "planning-scenes"
+  | "generating-images"
+  | "images-partial"
+  | "error";
+
 export const Route = createFileRoute("/processing")({
+  validateSearch: (search: Record<string, unknown>): { submit?: string } => ({
+    ...(search["submit"] === "1" ? { submit: "1" } : {}),
+  }),
   head: () => ({
     meta: [
       { title: "Turning Your Memory Into a Story — Yaadein" },
@@ -35,58 +77,440 @@ export const Route = createFileRoute("/processing")({
 
 function ProcessingScreen() {
   const navigate = useNavigate();
-  const { draft, applyDraftCorrection } = useStorybook();
+  const { submit } = Route.useSearch();
+  const {
+    draft,
+    draftReady,
+    patchDraft,
+    saveDraft,
+    persistPersonalStory,
+    patchPersonalStoryScene,
+  } = useStorybook();
 
-  const [completedSteps, setCompletedSteps] = useState(1);
-  const [showVerification, setShowVerification] = useState(false);
+  const [aiStatus, setAiStatus] = useState<AiStatusResult | null>(null);
+  const [stage, setStage] = useState<Stage>("checking");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSpeakingSummary, setIsSpeakingSummary] = useState(false);
+  const [showVerbatim, setShowVerbatim] = useState(false);
+  const [correctionText, setCorrectionText] = useState("");
+  const [isApplyingCorrection, setIsApplyingCorrection] = useState(false);
+  const [isRecordingCorrection, setIsRecordingCorrection] = useState(false);
+  const [createdStory, setCreatedStory] = useState<PersistedPersonalStory | null>(null);
+  const [retryingSceneId, setRetryingSceneId] = useState<string | null>(null);
+  const [audioOnlyTitle, setAudioOnlyTitle] = useState("");
+  const [isSavingAudioOnly, setIsSavingAudioOnly] = useState(false);
 
-  const summaryText =
-    draft?.summary ??
-    "Ajji remembers making paper boats with her cousin during the July monsoons and racing them past the village tiled houses.";
+  const autoSubmittedRef = useRef(false);
+  const corrRecorderRef = useRef<MediaRecorder | null>(null);
+  const corrStreamRef = useRef<MediaStream | null>(null);
+  const corrChunksRef = useRef<Blob[]>([]);
 
   useEffect(() => {
-    const t1 = window.setTimeout(() => setCompletedSteps(2), 900);
-    const t2 = window.setTimeout(() => setCompletedSteps(3), 1800);
-    const t3 = window.setTimeout(() => setShowVerification(true), 2400);
+    let cancelled = false;
+    void getAiStatusFn()
+      .then((status) => {
+        if (!cancelled) setAiStatus(status);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setAiStatus({ configured: false, textModel: "gemini-2.5-flash", imageModel: "gemini-2.5-flash-image" });
+        }
+      });
     return () => {
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      window.clearTimeout(t3);
+      cancelled = true;
       stopSpeaking();
+      if (corrRecorderRef.current && corrRecorderRef.current.state !== "inactive") {
+        corrRecorderRef.current.stop();
+      }
+      corrStreamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, []);
 
+  const runTranscription = useCallback(async () => {
+    if (!draft) return;
+    setStage("transcribing");
+    setErrorMessage(null);
+    try {
+      const audioBase64 = await blobToBase64(draft.audioBlob);
+      const res = await transcribeMemoryFn({
+        data: {
+          audioBase64,
+          mimeType: draft.mimeType,
+          durationSec: draft.durationSec,
+          languageHint: draft.detectedLanguage,
+        },
+      });
+      if (!res.ok) {
+        setErrorMessage(res.message);
+        setStage("error");
+        return;
+      }
+      await patchDraft({
+        detectedLanguage: res.data.detectedLanguage,
+        verbatimTranscript: res.data.verbatimTranscript,
+        approvedTranscript: res.data.verbatimTranscript,
+        englishTranslation: res.data.englishTranslation,
+        summary: res.data.summary,
+        facts: res.data.facts,
+        clarifier: res.data.clarifier,
+        segments: res.data.segments,
+        corrected: false,
+      });
+      setStage("review");
+    } catch {
+      setErrorMessage("Could not transcribe your recording. Please try again.");
+      setStage("error");
+    }
+  }, [draft, patchDraft]);
+
+  useEffect(() => {
+    if (!draftReady || aiStatus === null) return;
+    if (!draft) {
+      setStage("ready-to-submit");
+      return;
+    }
+    if (draft.verbatimTranscript && draft.summary) {
+      setStage("review");
+      return;
+    }
+    if (!aiStatus.configured) {
+      setStage("ready-to-submit");
+      return;
+    }
+    if (submit === "1" && !autoSubmittedRef.current) {
+      autoSubmittedRef.current = true;
+      void runTranscription();
+      return;
+    }
+    setStage("ready-to-submit");
+  }, [aiStatus, draft, draftReady, runTranscription, submit]);
+
   const handleReadAloud = () => {
+    if (!draft?.summary) return;
     setIsSpeakingSummary(true);
+    const clarifierSuffix = draft.clarifier ? ` ${draft.clarifier}` : "";
     speakGentleLine(
-      `${summaryText} Have I understood your memory correctly?`,
+      `${draft.summary}${clarifierSuffix} Have I understood your memory correctly?`,
       () => setIsSpeakingSummary(false),
     );
   };
 
-  const handleCorrection = () => {
-    const updated =
-      "Ajji remembers making paper boats with her brother during the July monsoons and racing them past the village tiled houses.";
-    applyDraftCorrection(updated);
-    toast.success("Updated detail to your brother. Original voice recording kept untouched.");
-    setIsSpeakingSummary(true);
-    speakGentleLine(
-      "Thank you, Ajji. I have updated that to your brother. Have I understood your memory correctly now?",
-      () => setIsSpeakingSummary(false),
-    );
+  const submitCorrection = async (opts: { text?: string; audioBlob?: Blob; mimeType?: string }) => {
+    if (!draft?.verbatimTranscript) return;
+    setIsApplyingCorrection(true);
+    setErrorMessage(null);
+    try {
+      const correctionAudioBase64 = opts.audioBlob ? await blobToBase64(opts.audioBlob) : undefined;
+      const res = await applyMemoryCorrectionFn({
+        data: {
+          verbatimTranscript: draft.verbatimTranscript,
+          currentApprovedText: draft.approvedTranscript ?? draft.verbatimTranscript,
+          languageHint: draft.detectedLanguage,
+          segments: (draft.segments ?? []) as TranscriptSegment[],
+          ...(opts.text?.trim() ? { correctionText: opts.text.trim() } : {}),
+          ...(correctionAudioBase64 ? { correctionAudioBase64 } : {}),
+          ...(opts.mimeType ? { correctionMimeType: opts.mimeType } : {}),
+        },
+      });
+      if (!res.ok) {
+        toast.error(res.message);
+        return;
+      }
+      await patchDraft({
+        approvedTranscript: res.data.approvedTranscript,
+        englishTranslation: res.data.englishTranslation,
+        summary: res.data.summary,
+        facts: res.data.facts,
+        segments: res.data.segments,
+        clarifier: null,
+        corrected: true,
+      });
+      setCorrectionText("");
+      toast.success("Correction saved. Your original verbatim transcript and voice remain untouched.");
+    } catch {
+      toast.error("Could not apply correction right now.");
+    } finally {
+      setIsApplyingCorrection(false);
+    }
   };
 
-  const handleConfirm = () => {
+  const toggleVoiceCorrection = async () => {
+    if (isRecordingCorrection) {
+      if (corrRecorderRef.current && corrRecorderRef.current.state !== "inactive") {
+        corrRecorderRef.current.stop();
+      }
+      setIsRecordingCorrection(false);
+      return;
+    }
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      toast.error("Microphone unavailable. You can type your correction below.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      corrStreamRef.current = stream;
+      const preferredMime = pickSupportedAudioMimeType();
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+      corrChunksRef.current = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) corrChunksRef.current.push(e.data);
+      };
+      recorder.onstop = () => {
+        corrStreamRef.current?.getTracks().forEach((t) => t.stop());
+        corrStreamRef.current = null;
+        const actualMime = normalizeAudioMimeType(recorder.mimeType || preferredMime || "audio/webm");
+        const blob = new Blob(corrChunksRef.current, { type: actualMime });
+        corrChunksRef.current = [];
+        if (blob.size > 0) {
+          void submitCorrection({ audioBlob: blob, mimeType: actualMime });
+        }
+      };
+      recorder.start(250);
+      corrRecorderRef.current = recorder;
+      setIsRecordingCorrection(true);
+    } catch {
+      toast.error("Could not access microphone for spoken correction. You can type it below.");
+    }
+  };
+
+  const generateImagesForStory = async (story: PersistedPersonalStory) => {
+    setStage("generating-images");
+    let working = story;
+    let anyFailed = false;
+
+    for (let i = 0; i < working.scenes.length; i++) {
+      const scene = working.scenes[i];
+      if (!scene || scene.imageStatus === "ready") continue;
+
+      const imgRes = await generateSceneImageFn({
+        data: {
+          storyTitle: working.title,
+          visualGuide: working.visualGuide,
+          scenePrompt: scene.imagePrompt,
+          sceneIndex: i,
+        },
+      });
+
+      if (imgRes.ok) {
+        const imageBlob = base64ToBlob(imgRes.imageBase64, imgRes.mimeType);
+        const patch: Partial<PersistedSceneRecord> = {
+          imageStatus: "ready",
+          imageBlob,
+          imageMimeType: imgRes.mimeType,
+          imageError: "",
+        };
+        await patchPersonalStoryScene(working.id, scene.id, patch);
+        working = {
+          ...working,
+          scenes: working.scenes.map((s) => (s.id === scene.id ? { ...s, ...patch } : s)),
+        };
+        setCreatedStory(working);
+      } else {
+        anyFailed = true;
+        const patch: Partial<PersistedSceneRecord> = {
+          imageStatus: "failed",
+          imageError: imgRes.message,
+        };
+        await patchPersonalStoryScene(working.id, scene.id, patch);
+        working = {
+          ...working,
+          scenes: working.scenes.map((s) => (s.id === scene.id ? { ...s, ...patch } : s)),
+        };
+        setCreatedStory(working);
+      }
+    }
+
+    await saveDraft(null);
+    if (anyFailed) {
+      setStage("images-partial");
+      toast.info("Your story and voice are saved. You can retry failed scenes or open as an audio story.");
+    } else {
+      toast.success(`"${working.title}" is ready!`);
+      void navigate({ to: "/stories/$storyId/play", params: { storyId: working.id } });
+    }
+  };
+
+  const handleApproveAndCreate = async () => {
+    if (!draft?.verbatimTranscript || !draft.summary) return;
     stopSpeaking();
-    void navigate({ to: "/stories/$storyId/play", params: { storyId: "paper-boats" } });
+    setStage("planning-scenes");
+    setErrorMessage(null);
+
+    try {
+      const planRes = await generateStoryScenesFn({
+        data: {
+          approvedTranscript: draft.approvedTranscript ?? draft.verbatimTranscript,
+          verbatimTranscript: draft.verbatimTranscript,
+          summary: draft.summary,
+          facts: draft.facts ?? [],
+          segments: (draft.segments ?? []) as TranscriptSegment[],
+          durationSec: draft.durationSec,
+          detectedLanguage: draft.detectedLanguage,
+          storyteller: "Family Elder",
+        },
+      });
+
+      if (!planRes.ok) {
+        setErrorMessage(planRes.message);
+        setStage("error");
+        return;
+      }
+
+      const storyId = `memory-${Date.now()}`;
+      const newStory: PersistedPersonalStory = {
+        id: storyId,
+        title: planRes.data.title,
+        storyteller: "Family Elder",
+        language: draft.detectedLanguage,
+        era: planRes.data.era,
+        durationSec: draft.durationSec,
+        summary: draft.summary,
+        tags: planRes.data.tags,
+        createdAt: new Date().toISOString(),
+        isFavorite: false,
+        isShared: false,
+        audioBlob: draft.audioBlob,
+        audioMimeType: draft.mimeType,
+        verbatimTranscript: draft.verbatimTranscript,
+        approvedTranscript: draft.approvedTranscript ?? draft.verbatimTranscript,
+        facts: draft.facts ?? [],
+        visualGuide: planRes.data.visualGuide,
+        scenes: planRes.data.scenes.map((scene) => ({
+          id: scene.id,
+          caption: scene.caption,
+          originalCaption: scene.originalCaption,
+          startSec: scene.startSec,
+          endSec: scene.endSec,
+          imagePrompt: scene.imagePrompt,
+          imageStatus: "generating",
+        })),
+      };
+
+      await persistPersonalStory(newStory);
+      setCreatedStory(newStory);
+      await generateImagesForStory(newStory);
+    } catch {
+      setErrorMessage("Could not build your four story scenes. Please try again.");
+      setStage("error");
+    }
   };
 
-  const progressPct = completedSteps === 1 ? 38 : completedSteps === 2 ? 72 : 100;
+  const handleRetrySingleScene = async (sceneIndex: number) => {
+    if (!createdStory) return;
+    const scene = createdStory.scenes[sceneIndex];
+    if (!scene) return;
+    setRetryingSceneId(scene.id);
+    try {
+      const imgRes = await generateSceneImageFn({
+        data: {
+          storyTitle: createdStory.title,
+          visualGuide: createdStory.visualGuide,
+          scenePrompt: scene.imagePrompt,
+          sceneIndex,
+        },
+      });
+      if (imgRes.ok) {
+        const imageBlob = base64ToBlob(imgRes.imageBase64, imgRes.mimeType);
+        const patch: Partial<PersistedSceneRecord> = {
+          imageStatus: "ready",
+          imageBlob,
+          imageMimeType: imgRes.mimeType,
+          imageError: "",
+        };
+        await patchPersonalStoryScene(createdStory.id, scene.id, patch);
+        setCreatedStory((prev) =>
+          prev
+            ? {
+                ...prev,
+                scenes: prev.scenes.map((s) => (s.id === scene.id ? { ...s, ...patch } : s)),
+              }
+            : prev,
+        );
+        toast.success(`Scene ${sceneIndex + 1} illustration ready.`);
+      } else {
+        toast.error(imgRes.message);
+      }
+    } finally {
+      setRetryingSceneId(null);
+    }
+  };
+
+  const handleSaveAudioOnlyStory = async () => {
+    if (!draft || isSavingAudioOnly) return;
+    setIsSavingAudioOnly(true);
+    try {
+      const title = audioOnlyTitle.trim() || "Recorded Family Memory";
+      const dur = Math.max(4, draft.durationSec);
+      const slice = dur / 4;
+      const storyId = `memory-${Date.now()}`;
+      const newStory: PersistedPersonalStory = {
+        id: storyId,
+        title,
+        storyteller: "Family Elder",
+        language: draft.detectedLanguage,
+        era: "Personal Voice Recording",
+        durationSec: draft.durationSec,
+        summary: "Saved as a personal audio story without AI transcription.",
+        tags: ["Personal Audio", draft.detectedLanguage],
+        createdAt: new Date().toISOString(),
+        isFavorite: false,
+        isShared: false,
+        audioBlob: draft.audioBlob,
+        audioMimeType: draft.mimeType,
+        verbatimTranscript: "",
+        approvedTranscript: "",
+        facts: [],
+        visualGuide: "",
+        scenes: [0, 1, 2, 3].map((idx) => ({
+          id: `scene-${idx + 1}`,
+          caption: `Audio Story · Part ${idx + 1} of 4`,
+          originalCaption: `Audio Story · Part ${idx + 1} of 4`,
+          startSec: Number((idx * slice).toFixed(2)),
+          endSec: Number((idx === 3 ? dur : (idx + 1) * slice).toFixed(2)),
+          imagePrompt: "",
+          imageStatus: "fallback",
+        })),
+      };
+      await persistPersonalStory(newStory);
+      await saveDraft(null);
+      toast.success("Saved as a personal audio story.");
+      void navigate({ to: "/stories/$storyId/play", params: { storyId } });
+    } finally {
+      setIsSavingAudioOnly(false);
+    }
+  };
+
+  const completedSteps =
+    stage === "checking" || stage === "ready-to-submit" || stage === "transcribing"
+      ? 0
+      : stage === "review"
+        ? 1
+        : stage === "planning-scenes"
+          ? 1
+          : stage === "generating-images"
+            ? 2
+            : stage === "images-partial"
+              ? 3
+              : 0;
+
+  const progressPct =
+    stage === "transcribing"
+      ? 28
+      : stage === "review"
+        ? 45
+        : stage === "planning-scenes"
+          ? 62
+          : stage === "generating-images"
+            ? 84
+            : stage === "images-partial"
+              ? 100
+              : 12;
 
   return (
     <StorybookShell className="px-6 pt-8 pb-8">
-      <main className="flex flex-1 flex-col items-center justify-between text-center">
+      <main className="flex flex-1 flex-col items-center justify-start text-center">
         {/* Title */}
         <div className="mt-2">
           <h1 className="font-serif text-[29px] leading-snug font-semibold text-ink">
@@ -101,17 +525,17 @@ function ProcessingScreen() {
         <motion.div
           animate={{ y: [0, -4, 0] }}
           transition={{ duration: 4.5, repeat: Infinity, ease: "easeInOut" }}
-          className="relative my-3 w-full max-w-[310px] overflow-hidden rounded-3xl"
+          className="relative my-2 w-full max-w-[290px] overflow-hidden rounded-3xl"
         >
           <img
             src="/illustrations/storybook-cottage.png"
             alt="Open watercolor storybook with a glowing village cottage and sparrow"
-            className="h-56 w-full object-cover mix-blend-multiply [mask-image:radial-gradient(ellipse_at_center,black_62%,transparent_96%)]"
+            className="h-44 w-full object-cover mix-blend-multiply [mask-image:radial-gradient(ellipse_at_center,black_62%,transparent_96%)]"
           />
         </motion.div>
 
         {/* Checklist & progress bar */}
-        <div className="w-full max-w-[300px] space-y-2.5 text-left">
+        <div className="w-full max-w-[300px] space-y-2 text-left">
           {PROCESSING_STEPS.map((label, idx) => {
             const done = idx < completedSteps;
             return (
@@ -130,31 +554,171 @@ function ProcessingScreen() {
             );
           })}
 
-          <div className="pt-2">
+          <div className="pt-1.5">
             <div className="h-2.5 w-full overflow-hidden rounded-full bg-parchment-deep">
               <motion.div
-                initial={{ width: "20%" }}
+                initial={{ width: "12%" }}
                 animate={{ width: `${progressPct}%` }}
-                transition={{ duration: 0.7, ease: "easeOut" }}
+                transition={{ duration: 0.5, ease: "easeOut" }}
                 className="h-full rounded-full bg-sage"
               />
             </div>
           </div>
         </div>
 
-        {/* Interactive Spoken Verification Dialogue */}
+        {draftReady && !draft && !createdStory && (
+          <section className="storybook-card mt-5 w-full rounded-2xl p-4 text-left">
+            <p className="font-serif text-lg font-semibold text-ink">No recorded memory yet</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Record or upload a voice memory first, or explore the bundled sample story.
+            </p>
+            <div className="mt-3 flex flex-col gap-2">
+              <Link
+                to="/record"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground hover:bg-forest"
+              >
+                <Mic className="h-4 w-4" />
+                <span>Record a Memory</span>
+              </Link>
+              <Link
+                to="/stories/$storyId/play"
+                params={{ storyId: "paper-boats" }}
+                className="storybook-pill inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full px-4 text-xs font-medium text-forest"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>Open Bundled Sample: The Paper Boats</span>
+              </Link>
+            </div>
+          </section>
+        )}
+
+        {draftReady && draft && aiStatus && !aiStatus.configured && !createdStory && (
+          <section
+            aria-label="AI not configured"
+            className="storybook-card mt-5 w-full rounded-2xl p-4 text-left"
+          >
+            <div className="flex items-center gap-2 text-terracotta">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span className="text-xs font-semibold tracking-wider uppercase">
+                AI not configured
+              </span>
+            </div>
+            <p className="mt-2 font-serif text-base leading-relaxed text-ink">
+              Your voice recording ({formatTimecode(draft.durationSec)}) is saved safely on this device,
+              but <code className="rounded bg-parchment-deep px-1 text-xs">GEMINI_API_KEY</code> is not
+              configured on the server.
+            </p>
+            <p className="mt-1.5 text-xs text-muted-foreground">
+              You can save your voice right now as a personal audio story, or try the separate bundled sample story.
+            </p>
+
+            <div className="mt-3 space-y-2">
+              <input
+                type="text"
+                value={audioOnlyTitle}
+                onChange={(e) => setAudioOnlyTitle(e.target.value)}
+                placeholder="Optional title for your audio story"
+                className="w-full rounded-full border border-border bg-parchment px-3.5 py-2 text-xs text-ink placeholder:text-muted-foreground focus:ring-2 focus:ring-sage focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSaveAudioOnlyStory()}
+                disabled={isSavingAudioOnly}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground hover:bg-forest disabled:opacity-50"
+              >
+                <span>{isSavingAudioOnly ? "Saving..." : "Save as Personal Audio Story"}</span>
+              </button>
+              <Link
+                to="/stories/$storyId/play"
+                params={{ storyId: "paper-boats" }}
+                className="storybook-pill inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full px-4 text-xs font-medium text-forest"
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>Try Bundled Demo: The Paper Boats</span>
+              </Link>
+            </div>
+          </section>
+        )}
+
+        {draftReady && draft && aiStatus?.configured && stage === "ready-to-submit" && (
+          <section className="storybook-card mt-5 w-full rounded-2xl p-4 text-left">
+            <p className="font-serif text-lg font-semibold text-ink">
+              Saved recording ready ({formatTimecode(draft.durationSec)})
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Your audio is stored locally and will only be sent for transcription when you tap below.
+            </p>
+            <button
+              type="button"
+              onClick={() => void runTranscription()}
+              className="mt-3 inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground hover:bg-forest"
+            >
+              <Sparkles className="h-4 w-4" />
+              <span>Transcribe & Review Memory</span>
+            </button>
+          </section>
+        )}
+
+        {(stage === "transcribing" || stage === "planning-scenes" || stage === "generating-images") && (
+          <section className="storybook-card mt-5 w-full rounded-2xl p-4 text-left">
+            <p className="font-serif text-lg font-semibold text-ink">
+              {stage === "transcribing"
+                ? "Listening carefully to your memory..."
+                : stage === "planning-scenes"
+                  ? "Shaping four chronological scenes..."
+                  : "Painting watercolor illustrations..."}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {stage === "generating-images" && createdStory
+                ? `${createdStory.scenes.filter((s) => s.imageStatus === "ready").length} of ${createdStory.scenes.length} scenes illustrated`
+                : "Your original voice recording stays untouched as the family heirloom."}
+            </p>
+          </section>
+        )}
+
+        {stage === "error" && (
+          <section role="alert" className="storybook-card mt-5 w-full rounded-2xl p-4 text-left">
+            <div className="flex items-center gap-2 text-terracotta">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span className="text-xs font-semibold uppercase">Could not complete step</span>
+            </div>
+            <p className="mt-2 text-xs text-ink">{errorMessage ?? "Something went wrong."}</p>
+            <div className="mt-3 flex flex-col gap-2">
+              {draft && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void (draft.verbatimTranscript ? handleApproveAndCreate() : runTranscription())
+                  }
+                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-xs font-medium text-primary-foreground hover:bg-forest"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Try Again</span>
+                </button>
+              )}
+              <Link
+                to="/record"
+                className="storybook-pill inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-full px-4 text-xs font-medium text-forest"
+              >
+                <Mic className="h-3.5 w-3.5" />
+                <span>Back to Record</span>
+              </Link>
+            </div>
+          </section>
+        )}
+
         <AnimatePresence>
-          {showVerification && (
+          {stage === "review" && draft?.summary && (
             <motion.section
               initial={{ opacity: 0, y: 14 }}
               animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45 }}
+              transition={{ duration: 0.35 }}
               aria-label="Spoken verification"
               className="storybook-card mt-5 w-full rounded-2xl p-4 text-left"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold tracking-wider uppercase text-forest">
-                  Spoken Verification
+                  Review Your Memory · {draft.detectedLanguage}
                 </span>
                 <button
                   type="button"
@@ -167,31 +731,98 @@ function ProcessingScreen() {
               </div>
 
               <p className="mt-2 font-serif text-base leading-relaxed text-ink">
-                “{summaryText}”
+                “{draft.summary}”
               </p>
-              <p className="mt-1.5 text-xs font-medium text-forest">
+
+              {draft.facts && draft.facts.length > 0 && (
+                <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+                  {draft.facts.map((fact) => (
+                    <li key={fact} className="flex items-start gap-1.5">
+                      <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-sage" />
+                      <span>{fact}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {draft.clarifier && (
+                <div className="mt-2.5 rounded-xl border border-mustard/50 bg-parchment-deep/75 px-3 py-2 text-xs text-ink">
+                  <span className="font-semibold text-forest">Quick question: </span>
+                  {draft.clarifier}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowVerbatim((v) => !v)}
+                className="mt-2.5 inline-flex items-center gap-1 text-xs font-medium text-forest hover:underline"
+              >
+                {showVerbatim ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                <span>{showVerbatim ? "Hide" : "View"} verbatim original transcript</span>
+              </button>
+
+              {showVerbatim && (
+                <div className="mt-2 space-y-2 rounded-xl border border-border/70 bg-parchment/85 p-3 text-xs text-ink">
+                  <div>
+                    <p className="font-semibold text-muted-foreground">Verbatim Original (untouched)</p>
+                    <p className="mt-0.5 leading-relaxed">{draft.verbatimTranscript}</p>
+                  </div>
+                  {draft.corrected && draft.approvedTranscript && (
+                    <div className="border-t border-border/60 pt-2">
+                      <p className="font-semibold text-forest">Approved Corrected Text</p>
+                      <p className="mt-0.5 leading-relaxed">{draft.approvedTranscript}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <p className="mt-3 text-xs font-medium text-forest">
                 Have I understood your memory correctly?
               </p>
+
+              <div className="mt-2 flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={correctionText}
+                  onChange={(e) => setCorrectionText(e.target.value)}
+                  placeholder="Type a correction or answer..."
+                  disabled={isApplyingCorrection}
+                  className="min-w-0 flex-1 rounded-full border border-border bg-parchment px-3.5 py-2 text-xs text-ink placeholder:text-muted-foreground focus:ring-2 focus:ring-sage focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void toggleVoiceCorrection()}
+                  disabled={isApplyingCorrection}
+                  aria-label={isRecordingCorrection ? "Stop voice correction" : "Record voice correction"}
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                    isRecordingCorrection
+                      ? "border-terracotta bg-terracotta text-primary-foreground"
+                      : "border-border bg-parchment text-forest hover:bg-parchment-deep"
+                  }`}
+                >
+                  {isRecordingCorrection ? <Square className="h-3.5 w-3.5 fill-current" /> : <Mic className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void submitCorrection({ text: correctionText })}
+                  disabled={isApplyingCorrection || !correctionText.trim()}
+                  aria-label="Apply typed correction"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-forest text-primary-foreground disabled:opacity-40"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </button>
+              </div>
 
               <div className="mt-3 flex flex-col gap-2">
                 <button
                   type="button"
-                  onClick={handleConfirm}
-                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-forest"
+                  onClick={() => void handleApproveAndCreate()}
+                  disabled={isApplyingCorrection || isRecordingCorrection}
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-forest disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>Yes, that’s right</span>
+                  <span>Yes, that’s right — Create 4 Scenes</span>
                 </button>
-
-                {!draft?.corrected && (
-                  <button
-                    type="button"
-                    onClick={handleCorrection}
-                    className="min-h-[42px] w-full rounded-full border border-border bg-parchment px-4 text-xs font-medium text-ink transition-colors hover:bg-parchment-deep"
-                  >
-                    No, it was my brother, not my cousin
-                  </button>
-                )}
 
                 <Link
                   to="/record"
@@ -208,6 +839,59 @@ function ProcessingScreen() {
             </motion.section>
           )}
         </AnimatePresence>
+
+        {stage === "images-partial" && createdStory && (
+          <section className="storybook-card mt-5 w-full rounded-2xl p-4 text-left">
+            <p className="font-serif text-lg font-semibold text-ink">
+              “{createdStory.title}” saved
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Some scene illustrations could not be painted. Retry only failed scenes below, or play now with audio-story fallback.
+            </p>
+
+            <div className="mt-3 space-y-2">
+              {createdStory.scenes.map((scene, idx) => (
+                <div
+                  key={scene.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-parchment/80 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-medium text-ink">Scene {idx + 1}: {scene.caption}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {scene.imageStatus === "ready"
+                        ? "Illustration ready"
+                        : scene.imageError || "Audio-story fallback"}
+                    </p>
+                  </div>
+                  {scene.imageStatus !== "ready" && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRetrySingleScene(idx)}
+                      disabled={retryingSceneId !== null}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-forest px-3 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-45"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${retryingSceneId === scene.id ? "animate-spin" : ""}`} />
+                      <span>Retry</span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                void navigate({
+                  to: "/stories/$storyId/play",
+                  params: { storyId: createdStory.id },
+                })
+              }
+              className="mt-3 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground hover:bg-forest"
+            >
+              <span>Open Story Player (Audio-Story Fallback)</span>
+            </button>
+          </section>
+        )}
       </main>
     </StorybookShell>
   );
