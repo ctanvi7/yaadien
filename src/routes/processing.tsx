@@ -16,12 +16,12 @@ const PROCESSING_STEPS = [
 export const Route = createFileRoute("/processing")({
   head: () => ({
     meta: [
-      { title: "Turning Your Memory Into a Story — KATHA" },
+      { title: "Turning Your Memory Into a Story — Yaadein" },
       {
         name: "description",
         content: "Gentle spoken verification and watercolor storybook creation.",
       },
-      { property: "og:title", content: "Turning Your Memory Into a Story — KATHA" },
+      { property: "og:title", content: "Turning Your Memory Into a Story — Yaadein" },
       {
         property: "og:description",
         content: "Gentle spoken verification and watercolor storybook creation.",

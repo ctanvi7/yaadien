@@ -84,13 +84,13 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { name: "theme-color", content: "#F8EEDB" },
-      { title: "KATHA — Yaadein | Stories that belong to you" },
+      { title: "Yaadein — Stories that belong to you" },
       {
         name: "description",
         content:
           "Voice-first Indian family memory storybook app preserving grandparents' childhood stories in their own voices.",
       },
-      { property: "og:title", content: "KATHA — Yaadein | Stories that belong to you" },
+      { property: "og:title", content: "Yaadein — Stories that belong to you" },
       {
         property: "og:description",
         content:

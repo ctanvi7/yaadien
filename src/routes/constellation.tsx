@@ -12,12 +12,12 @@ import {
 export const Route = createFileRoute("/constellation")({
   head: () => ({
     meta: [
-      { title: "Our Memory Constellation — KATHA" },
+      { title: "Our Memory Constellation — Yaadein" },
       {
         name: "description",
         content: "Explore interconnected family memories across generations.",
       },
-      { property: "og:title", content: "Our Memory Constellation — KATHA" },
+      { property: "og:title", content: "Our Memory Constellation — Yaadein" },
       {
         property: "og:description",
         content: "Explore interconnected family memories across generations.",

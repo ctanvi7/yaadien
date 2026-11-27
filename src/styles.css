@@ -86,7 +86,7 @@
 
 :root {
   --radius: 0.875rem;
-  /* Katha / Yaadein aged-paper storybook palette */
+  /* Yaadein aged-paper storybook palette */
   --parchment: oklch(0.953 0.029 84.5);
   --parchment-deep: oklch(0.916 0.036 81.2);
   --sage: oklch(0.585 0.048 134.8);

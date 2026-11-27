@@ -17,12 +17,12 @@ const LANGUAGE_CHOICES = ["Auto Detect", "Kannada", "Hindi", "English"] as const
 export const Route = createFileRoute("/record")({
   head: () => ({
     meta: [
-      { title: "Tell Us a Memory — KATHA" },
+      { title: "Tell Us a Memory — Yaadein" },
       {
         name: "description",
         content: "Record a childhood memory in your own voice and language.",
       },
-      { property: "og:title", content: "Tell Us a Memory — KATHA" },
+      { property: "og:title", content: "Tell Us a Memory — Yaadein" },
       {
         property: "og:description",
         content: "Record a childhood memory in your own voice and language.",
@@ -334,10 +334,10 @@ function RecordMemoryScreen() {
             <button
               type="button"
               onClick={handleContinueToProcessing}
-              className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-full bg-sage px-5 text-sm font-medium text-primary-foreground shadow-sm transition-transform hover:bg-forest active:scale-95"
+              className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground shadow-sm transition-transform hover:bg-forest active:scale-95"
             >
               <span>{hasRecorded ? "Continue" : "Use Sample"}</span>
-              <ArrowRight className="h-4 w-4" />
+              <ArrowRight className="h-4 w-4 shrink-0" />
             </button>
           </div>
         </div>

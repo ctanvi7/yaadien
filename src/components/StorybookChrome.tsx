@@ -31,7 +31,7 @@ export function StorybookShell({
   );
 }
 
-/** Delicate hand-drawn botanical leaf sprig matching the KATHA wordmark */
+/** Delicate hand-drawn botanical leaf sprig matching the YAADEIN wordmark */
 export function BotanicalLeafSprig({ className }: { className?: string }) {
   return (
     <svg

@@ -10,12 +10,12 @@ type FilterTab = "all" | "favorites" | "shared";
 export const Route = createFileRoute("/stories/")({
   head: () => ({
     meta: [
-      { title: "My Stories — KATHA" },
+      { title: "My Stories — Yaadein" },
       {
         name: "description",
         content: "Your family watercolor storybook bookshelf.",
       },
-      { property: "og:title", content: "My Stories — KATHA" },
+      { property: "og:title", content: "My Stories — Yaadein" },
       {
         property: "og:description",
         content: "Your family watercolor storybook bookshelf.",
@@ -223,7 +223,7 @@ function MyStoriesScreen() {
                     params={{ storyId: story.id }}
                     className="min-w-0 flex-1"
                   >
-                    <h2 className="truncate font-serif text-xl leading-snug font-semibold text-ink">
+                    <h2 className="line-clamp-2 font-serif text-xl leading-snug font-semibold text-ink">
                       {story.title}
                     </h2>
                     <p className="mt-0.5 text-xs text-muted-foreground">

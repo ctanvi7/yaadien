@@ -9,13 +9,13 @@ const WELCOME_LANGUAGES = ["Auto Detect", "Kannada", "Hindi", "English"] as cons
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "KATHA — Stories that belong to you | Yaadein" },
+      { title: "Yaadein — Stories that belong to you" },
       {
         name: "description",
         content:
           "Preserve grandparents' childhood memories in their own languages as hand-painted watercolor storybooks.",
       },
-      { property: "og:title", content: "KATHA — Stories that belong to you" },
+      { property: "og:title", content: "Yaadein — Stories that belong to you" },
       {
         property: "og:description",
         content:
@@ -86,7 +86,7 @@ function WelcomeScreen() {
           </button>
         </header>
 
-        {/* Centered KATHA serif wordmark */}
+        {/* Centered YAADEIN serif wordmark */}
         <motion.div
           initial={settings.gentleAnimations ? { opacity: 0, y: 12 } : false}
           animate={{ opacity: 1, y: 0 }}
@@ -94,8 +94,8 @@ function WelcomeScreen() {
           className="relative z-10 mt-6 flex flex-col items-center px-6 text-center"
         >
           <BotanicalLeafSprig className="mb-1 h-10 w-14" />
-          <h1 className="font-serif text-[52px] leading-none font-semibold tracking-[0.14em] text-forest">
-            KATHA
+          <h1 className="max-w-full font-serif text-[clamp(2.5rem,11vw,3rem)] leading-none font-semibold tracking-[0.12em] text-forest">
+            YAADEIN
           </h1>
           <p className="mt-2 font-serif text-lg tracking-wide text-ink/90">
             Stories that belong to you.

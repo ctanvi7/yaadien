@@ -8,12 +8,12 @@ import { useStorybook } from "@/lib/storybook-store";
 export const Route = createFileRoute("/explorer")({
   head: () => ({
     meta: [
-      { title: "Hello, Little Explorer! — KATHA" },
+      { title: "Hello, Little Explorer! — Yaadein" },
       {
         name: "description",
         content: "Curated family story collections for grandchildren to explore.",
       },
-      { property: "og:title", content: "Hello, Little Explorer! — KATHA" },
+      { property: "og:title", content: "Hello, Little Explorer! — Yaadein" },
       {
         property: "og:description",
         content: "Curated family story collections for grandchildren to explore.",

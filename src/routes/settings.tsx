@@ -11,12 +11,12 @@ const STORYTELLER_LANGUAGES = ["Kannada", "Hindi", "Tamil", "Telugu", "English"]
 export const Route = createFileRoute("/settings")({
   head: () => ({
     meta: [
-      { title: "Settings — KATHA" },
+      { title: "Settings — Yaadein" },
       {
         name: "description",
         content: "Language preferences, elder-friendly playback options, and family privacy.",
       },
-      { property: "og:title", content: "Settings — KATHA" },
+      { property: "og:title", content: "Settings — Yaadein" },
       {
         property: "og:description",
         content: "Language preferences, elder-friendly playback options, and family privacy.",

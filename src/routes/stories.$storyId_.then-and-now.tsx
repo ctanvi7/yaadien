@@ -16,12 +16,12 @@ const PAPER_BOAT_STEPS = [
 export const Route = createFileRoute("/stories/$storyId_/then-and-now")({
   head: () => ({
     meta: [
-      { title: "Then & Now — KATHA" },
+      { title: "Then & Now — Yaadein" },
       {
         name: "description",
         content: "Some memories are better when lived twice — relive family moments together.",
       },
-      { property: "og:title", content: "Then & Now — KATHA" },
+      { property: "og:title", content: "Then & Now — Yaadein" },
       {
         property: "og:description",
         content: "Some memories are better when lived twice — relive family moments together.",
