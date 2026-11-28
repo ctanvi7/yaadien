@@ -36,6 +36,7 @@ const scenePlanInputSchema = z.object({
 });
 
 const sceneImageInputSchema = z.object({
+  storyId: z.string().min(1).max(120).optional(),
   storyTitle: z.string().min(1).max(120),
   visualGuide: z.string().min(1).max(1500),
   scenePrompt: z.string().min(1).max(1200),
@@ -80,5 +81,6 @@ export const generateSceneImageFn = createServerFn({ method: "POST" })
   .inputValidator((input) => sceneImageInputSchema.parse(input))
   .handler(async ({ data }) => {
     const { runGenerateSceneImage } = await import("./gemini.server");
-    return runGenerateSceneImage(data);
+    const { storyId, ...scene } = data;
+    return runGenerateSceneImage({ ...scene, ...(storyId ? { storyId } : {}) });
   });

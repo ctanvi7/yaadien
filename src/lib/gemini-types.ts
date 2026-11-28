@@ -8,12 +8,16 @@ export type AiErrorCode =
   | "UPSTREAM_TIMEOUT"
   | "UPSTREAM_ERROR"
   | "INVALID_RESPONSE"
-  | "IMAGE_GENERATION_FAILED";
+  | "IMAGE_GENERATION_FAILED"
+  | "IMAGE_QUOTA_EXHAUSTED"
+  | "IMAGE_RATE_LIMITED"
+  | "IMAGE_BUSY";
 
 export interface AiErrorResult {
   ok: false;
   code: AiErrorCode;
   message: string;
+  retryAfterMs?: number;
 }
 
 export interface AiStatusResult {

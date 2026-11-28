@@ -74,7 +74,7 @@ function RecordMemoryScreen() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const [detectedLang, setDetectedLang] = useState<string>(
-    settings.selectedInputLanguage === "Auto Detect" ? "Kannada" : settings.selectedInputLanguage,
+    settings.selectedInputLanguage,
   );
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -207,11 +207,7 @@ function RecordMemoryScreen() {
     activeElapsedMsRef.current = 0;
     segmentStartMsRef.current = null;
 
-    if (settings.selectedInputLanguage === "Auto Detect") {
-      setDetectedLang("Kannada");
-    } else {
-      setDetectedLang(settings.selectedInputLanguage);
-    }
+    setDetectedLang(settings.selectedInputLanguage);
 
     if (
       typeof navigator === "undefined" ||
@@ -455,7 +451,7 @@ function RecordMemoryScreen() {
                   type="button"
                   onClick={() => {
                     updateSettings({ selectedInputLanguage: lang });
-                    setDetectedLang(lang === "Auto Detect" ? "Kannada" : lang);
+                    setDetectedLang(lang);
                   }}
                   className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                     active
