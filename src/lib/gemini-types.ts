@@ -65,6 +65,17 @@ export type CorrectionPayload = z.infer<typeof correctionPayloadSchema>;
 
 export type CorrectionResult = { ok: true; data: CorrectionPayload } | AiErrorResult;
 
+export const sceneVisualSpecSchema = z.object({
+  cast: z.string().trim().min(1).max(300),
+  action: z.string().trim().min(1).max(280),
+  objects: z.array(z.string().trim().min(1).max(70)).max(6),
+  setting: z.string().trim().max(180),
+  atmosphere: z.string().trim().max(140),
+  continuity: z.string().trim().max(180),
+});
+
+export type SceneVisualSpec = z.infer<typeof sceneVisualSpecSchema>;
+
 export const generatedSceneSchema = z.object({
   id: z.string().min(1).max(64),
   caption: z.string().min(1).max(600),
@@ -72,6 +83,7 @@ export const generatedSceneSchema = z.object({
   startSec: z.number().min(0),
   endSec: z.number().min(0),
   imagePrompt: z.string().min(1).max(1200),
+  visualSpec: sceneVisualSpecSchema.optional().catch(undefined),
 });
 
 export type GeneratedScene = z.infer<typeof generatedSceneSchema>;

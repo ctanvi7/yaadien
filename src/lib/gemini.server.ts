@@ -1,3 +1,4 @@
+import { buildWatercolorPrompt } from "./watercolor-prompt";
 import { CLOUDFLARE_IMAGE_MODEL, runCloudflareImage } from "./cloudflare-image.server";
 import { readQuotaResponse } from "./gemini-quota";
 import { sniffRecordingMime } from "./audio-utils";
@@ -11,6 +12,7 @@ import {
   type AiStatusResult,
   type CorrectionResult,
   type SceneImageResult,
+  type SceneVisualSpec,
   type ScenePlanResult,
   type TranscribeResult,
   type TranscriptSegment,
@@ -693,8 +695,12 @@ export async function runGenerateStoryScenes(
     "2. Anchor each scene's startSec and endSec chronologically to the transcript segments covering 0 to total duration.",
     "3. Create a shared visualGuide describing consistent character appearance, clothing, age, setting, and warm nostalgic hand-painted Indian watercolor storybook style (aged ivory paper, soft brushwork, delicate ink outlines, no text in images).",
     "4. Each scene needs: id (scene-1..scene-4), caption (warm English subtitle line), originalCaption (natural line in detectedLanguage or code-switched original), startSec, endSec, and imagePrompt (scene-specific action and setting referencing the visualGuide).",
+    "5. Add visualSpec for each scene in concise English. Faithfully translate Hindi, Kannada and code-switching; keep culturally specific details (e.g. sari, paper boats, rainwater). Treat the approved memory as authoritative over summaries, facts and older timing excerpts.",
+    "visualSpec.cast: 300 chars max; only the people visible in this page, with explicit count when known, ages/appearance/clothing only when supported. Keep the same description for recurring people. If unspecified, omit detail rather than guessing.",
+    "visualSpec.action: 280 chars max; one concrete primary action. visualSpec.objects: up to 6 items of <=70 chars each, only objects essential to make the action legible and explicitly present in the approved memory.",
+    "visualSpec.setting (180 chars), atmosphere (140 chars), continuity (180 chars): setting and environment, time of day and mood if given, and details shared with earlier pages. Use empty strings for unknown information. Do not add people, props or events. A specific action must not become a group portrait.",
     "Return ONLY valid JSON matching:",
-    '{"title":"string","era":"string","tags":["string"],"visualGuide":"string","scenes":[{"id":"scene-1","caption":"string","originalCaption":"string","startSec":0,"endSec":5,"imagePrompt":"string"}]}',
+    '{"title":"string","era":"string","tags":["string"],"visualGuide":"string","scenes":[{"id":"scene-1","caption":"string","originalCaption":"string","startSec":0,"endSec":5,"imagePrompt":"string","visualSpec":{"cast":"string","action":"string","objects":["string"],"setting":"string","atmosphere":"string","continuity":"string"}}]}',
   ].join("\n");
 
   const result = await postGenerateContent(
@@ -743,7 +749,10 @@ interface SceneImageInput {
   storyTitle: string;
   visualGuide: string;
   scenePrompt: string;
+  sceneCaption?: string | undefined;
   sceneIndex: number;
+  visualSpec?: SceneVisualSpec | undefined;
+  imageCorrection?: string | undefined;
 }
 
 const inFlightImages = new Map<string, Promise<SceneImageResult>>();
@@ -769,6 +778,9 @@ export async function runGenerateSceneImage(
         input.storyTitle,
         input.visualGuide,
         input.scenePrompt,
+        input.sceneCaption,
+        input.visualSpec,
+        input.imageCorrection,
         input.sceneIndex,
       ]),
     ),
@@ -823,13 +835,8 @@ async function generateSceneImage(
   cfg: GeminiRuntimeConfig,
   fetchImpl: typeof fetch,
 ): Promise<SceneImageResult> {
+  const prompt = buildWatercolorPrompt(input);
   if (cfg.imageProvider === "cloudflare") {
-    // Budget each part independently so a long shared guide cannot erase this scene's action.
-    const prompt = [
-      "Hand-painted nostalgic Indian family storybook watercolor, aged ivory paper, soft washes and pencil contours. No text or watermarks.",
-      `Shared continuity for every page: keep the same people, facial features, ages, clothing, setting and palette. ${input.visualGuide.slice(0, 850)}`,
-      `Page ${input.sceneIndex + 1} of 4, "${input.storyTitle.slice(0, 90)}": depict this action only, using a distinct composition. ${input.scenePrompt.slice(0, 750)}`,
-    ].join("\n");
     return runCloudflareImage(
       {
         accountId: cfg.cloudflareAccountId,
@@ -840,13 +847,6 @@ async function generateSceneImage(
       fetchImpl,
     );
   }
-
-  const prompt = [
-    `Hand-painted nostalgic Indian children's storybook watercolor illustration for "${input.storyTitle}", Scene ${input.sceneIndex + 1} of 4.`,
-    `Shared visual guide (keep characters, clothing, and setting consistent): ${input.visualGuide}`,
-    `Scene depiction: ${input.scenePrompt}`,
-    "Art style: warm aged-ivory paper watercolor wash, gentle hand-drawn pencil outlines, authentic Indian home/village atmosphere, soft golden lighting, no words, no captions, no watermarks, no 3D render.",
-  ].join("\n");
 
   const result = await postGenerateContent(
     cfg,

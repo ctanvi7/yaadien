@@ -1,6 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { MAX_AUDIO_BASE64_CHARS, transcriptSegmentSchema } from "./gemini-types";
+import {
+  MAX_AUDIO_BASE64_CHARS,
+  sceneVisualSpecSchema,
+  transcriptSegmentSchema,
+} from "./gemini-types";
 
 const transcribeInputSchema = z.object({
   audioBase64: z.string().min(1).max(MAX_AUDIO_BASE64_CHARS),
@@ -40,7 +44,10 @@ const sceneImageInputSchema = z.object({
   storyTitle: z.string().min(1).max(120),
   visualGuide: z.string().min(1).max(1500),
   scenePrompt: z.string().min(1).max(1200),
+  sceneCaption: z.string().min(1).max(600).optional(),
   sceneIndex: z.number().int().min(0).max(3),
+  visualSpec: sceneVisualSpecSchema.optional(),
+  imageCorrection: z.string().trim().min(1).max(600).optional(),
 });
 
 export const getAiStatusFn = createServerFn({ method: "GET" }).handler(async () => {
