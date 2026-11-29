@@ -1,3 +1,10 @@
+import {
+  getTranscriptForReview,
+  illustrateStorybook,
+  isIllustratingStory,
+  openApprovedStorybook,
+  withinDeadline,
+} from "@/lib/storybook-pipeline";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   AlertCircle,
@@ -107,6 +114,7 @@ function ProcessingScreen() {
   const [createdStory, setCreatedStory] = useState<PersistedPersonalStory | null>(null);
   const [retryingSceneId, setRetryingSceneId] = useState<string | null>(null);
   const [audioOnlyTitle, setAudioOnlyTitle] = useState("");
+  const [editingTranscript, setEditingTranscript] = useState(false);
   const [manualTranscript, setManualTranscript] = useState("");
   const [savingTranscript, setSavingTranscript] = useState(false);
   const [transcriptionFailed, setTranscriptionFailed] = useState(false);
@@ -122,7 +130,7 @@ function ProcessingScreen() {
 
   useEffect(() => {
     let cancelled = false;
-    void getAiStatusFn()
+    void withinDeadline(getAiStatusFn(), 3000)
       .then((status) => {
         if (!cancelled) setAiStatus(status);
       })
@@ -170,20 +178,26 @@ function ProcessingScreen() {
     setStage("transcribing");
     setErrorMessage(null);
     try {
-      const encoded = await encodeRecordingForTranscription(draft.audioBlob);
-      const res = await transcribeMemoryFn({
-        data: {
-          ...encoded,
-          durationSec: draft.durationSec,
-          languageHint: draft.detectedLanguage,
-        },
-      });
-      if (!res.ok) {
-        setErrorMessage(res.message);
+      const review = await getTranscriptForReview(
+        (async () => {
+          const encoded = await encodeRecordingForTranscription(draft.audioBlob);
+          return transcribeMemoryFn({
+            data: {
+              ...encoded,
+              durationSec: draft.durationSec,
+              languageHint: draft.detectedLanguage,
+            },
+          });
+        })(),
+      );
+      if (review.mode === "manual") {
+        setErrorMessage(review.message);
         setTranscriptionFailed(true);
         setStage("error");
         return;
       }
+      const res = review.result;
+      if (!res.ok) throw new Error(res.message);
       await patchDraft({
         detectedLanguage: res.data.detectedLanguage,
         verbatimTranscript: res.data.verbatimTranscript,
@@ -234,7 +248,15 @@ function ProcessingScreen() {
     if (!draft || !review || savingTranscript) return;
     setSavingTranscript(true);
     try {
-      await patchDraft({ ...review, englishTranslation: "" });
+      await patchDraft({
+        ...review,
+        ...(draft.verbatimTranscript
+          ? { verbatimTranscript: draft.verbatimTranscript, corrected: true }
+          : {}),
+        englishTranslation: "",
+      });
+      setEditingTranscript(false);
+      setShowVerbatim(true);
       setStage("review");
       setTranscriptionFailed(false);
     } catch {
@@ -344,147 +366,61 @@ function ProcessingScreen() {
     }
   };
 
-  const generateImagesForStory = async (story: PersistedPersonalStory) => {
-    setStage("generating-images");
-    let working = story;
-    let anyFailed = false;
-
-    for (let i = 0; i < working.scenes.length; i++) {
-      const scene = working.scenes[i];
-      if (!scene || scene.imageStatus === "ready") continue;
-
-      const imgRes = await generateSceneImageFn({
-        data: {
-          storyId: working.id,
-          storyTitle: working.title,
-          visualGuide: working.visualGuide,
-          scenePrompt: scene.imagePrompt,
-          sceneIndex: i,
-        },
-      }).catch(() => ({
-        ok: false as const,
-        message: "Illustration request failed. Retry this scene when ready.",
-      }));
-
-      if (imgRes.ok) {
-        const imageBlob = base64ToBlob(imgRes.imageBase64, imgRes.mimeType);
-        const patch: Partial<PersistedSceneRecord> = {
-          imageStatus: "ready",
-          imageBlob,
-          imageMimeType: imgRes.mimeType,
-          imageError: "",
-        };
-        await patchPersonalStoryScene(working.id, scene.id, patch);
-        working = {
-          ...working,
-          scenes: working.scenes.map((s) => (s.id === scene.id ? { ...s, ...patch } : s)),
-        };
-        setCreatedStory(working);
-      } else {
-        anyFailed = true;
-        const patch: Partial<PersistedSceneRecord> = {
-          imageStatus: "failed",
-          imageError: imgRes.message,
-        };
-        await patchPersonalStoryScene(working.id, scene.id, patch);
-        working = {
-          ...working,
-          scenes: working.scenes.map((s) => (s.id === scene.id ? { ...s, ...patch } : s)),
-        };
-        setCreatedStory(working);
-        // Rate limits apply to the model, so skip the remaining scenes in this batch.
-        if (
-          "code" in imgRes &&
-          ["IMAGE_QUOTA_EXHAUSTED", "IMAGE_RATE_LIMITED", "IMAGE_BUSY"].includes(
-            String(imgRes.code),
-          )
-        )
-          break;
-      }
-    }
-
-    await saveDraft(null);
-    if (anyFailed) {
-      setStage("images-partial");
-      toast.info(
-        "Your story and voice are saved. You can retry failed scenes or open as an audio story.",
-      );
-    } else {
-      toast.success(`"${working.title}" is ready!`);
-      void navigate({ to: "/stories/$storyId/play", params: { storyId: working.id } });
-    }
-  };
-
   const handleApproveAndCreate = async () => {
-    if (!draft?.verbatimTranscript || !draft.summary || activeGeneration.current) return;
+    if (!draft?.verbatimTranscript || activeGeneration.current) return;
     activeGeneration.current = true;
     stopSpeaking();
     setStage("planning-scenes");
     setErrorMessage(null);
-
+    const storyId = `memory-${draft.recordedAt.replace(/[^a-zA-Z0-9-]/g, "")}`;
+    const open = async (id: string) => {
+      await saveDraft(null).catch(() => {});
+      await navigate({ to: "/stories/$storyId/play", params: { storyId: id }, replace: true });
+    };
     try {
-      const storyId = `memory-${draft.recordedAt.replace(/[^a-zA-Z0-9-]/g, "")}`;
-      const checkpoint = await loadPersonalStoryById(storyId);
-      if (checkpoint) {
-        setCreatedStory(checkpoint);
-        await navigate({ to: "/processing", search: { story: storyId }, replace: true });
-        setStage("images-partial");
+      if (await loadPersonalStoryById(storyId)) {
+        await open(storyId);
         return;
       }
-      const planRes = await generateStoryScenesFn({
-        data: {
-          approvedTranscript: draft.approvedTranscript ?? draft.verbatimTranscript,
-          verbatimTranscript: draft.verbatimTranscript,
-          summary: draft.summary,
-          facts: draft.facts ?? [],
-          segments: (draft.segments ?? []) as TranscriptSegment[],
-          durationSec: draft.durationSec,
-          detectedLanguage: draft.detectedLanguage,
-          storyteller: "Family Elder",
-        },
+      await openApprovedStorybook(draft, storyId, {
+        save: persistPersonalStory,
+        open,
+        ...(aiStatus?.configured
+          ? {
+              plan: () =>
+                generateStoryScenesFn({
+                  data: {
+                    approvedTranscript: draft.approvedTranscript ?? draft.verbatimTranscript!,
+                    verbatimTranscript: draft.verbatimTranscript!,
+                    summary: draft.summary ?? draft.verbatimTranscript!.slice(0, 350),
+                    facts: draft.facts ?? [],
+                    segments: draft.segments ?? [],
+                    durationSec: draft.durationSec,
+                    detectedLanguage: draft.detectedLanguage,
+                    storyteller: "Family Elder",
+                  },
+                }),
+              illustrate: (story) => {
+                void illustrateStorybook(
+                  story,
+                  (scene, sceneIndex) =>
+                    generateSceneImageFn({
+                      data: {
+                        storyId: story.id,
+                        storyTitle: story.title,
+                        visualGuide: story.visualGuide,
+                        scenePrompt: scene.imagePrompt,
+                        sceneIndex,
+                      },
+                    }),
+                  (sceneId, patch) => patchPersonalStoryScene(story.id, sceneId, patch),
+                );
+              },
+            }
+          : {}),
       });
-
-      if (!planRes.ok) {
-        setErrorMessage(planRes.message);
-        setStage("error");
-        return;
-      }
-
-      const newStory: PersistedPersonalStory = {
-        id: storyId,
-        title: planRes.data.title,
-        storyteller: "Family Elder",
-        language: draft.detectedLanguage,
-        era: planRes.data.era,
-        durationSec: draft.durationSec,
-        summary: draft.summary,
-        tags: planRes.data.tags,
-        createdAt: new Date().toISOString(),
-        isFavorite: false,
-        isShared: false,
-        audioBlob: draft.audioBlob,
-        audioMimeType: draft.mimeType,
-        verbatimTranscript: draft.verbatimTranscript,
-        approvedTranscript: draft.approvedTranscript ?? draft.verbatimTranscript,
-        facts: draft.facts ?? [],
-        visualGuide: planRes.data.visualGuide,
-        scenes: planRes.data.scenes.map((scene) => ({
-          id: scene.id,
-          caption: scene.caption,
-          originalCaption: scene.originalCaption,
-          startSec: scene.startSec,
-          endSec: scene.endSec,
-          imagePrompt: scene.imagePrompt,
-          imageStatus: "generating",
-        })),
-      };
-
-      await persistPersonalStory(newStory);
-      setCreatedStory(newStory);
-      await navigate({ to: "/processing", search: { story: storyId }, replace: true });
-      await generateImagesForStory(newStory);
     } catch {
-      setErrorMessage("Could not finish this story. Open My Stories to check for saved progress.");
+      setErrorMessage("Could not save this storybook. Your recording is still available.");
       setStage("error");
     } finally {
       activeGeneration.current = false;
@@ -493,6 +429,10 @@ function ProcessingScreen() {
 
   const handleRetrySingleScene = async (sceneIndex: number) => {
     if (!createdStory || activeRetry.current) return;
+    if (isIllustratingStory(createdStory.id)) {
+      toast.info("Illustrations are still being worked on. Your story is ready to play.");
+      return;
+    }
     const scene = createdStory.scenes[sceneIndex];
     if (!scene || scene.imageStatus === "ready" || !scene.imagePrompt) return;
     activeRetry.current = true;
@@ -862,16 +802,19 @@ function ProcessingScreen() {
         )}
 
         {draft &&
-          !draft.verbatimTranscript &&
           !recoveryId &&
-          (transcriptionFailed ||
-            (aiStatus && !(aiStatus.transcriptionConfigured ?? aiStatus.configured))) && (
+          (editingTranscript ||
+            (!draft.verbatimTranscript &&
+              (transcriptionFailed ||
+                (aiStatus && !(aiStatus.transcriptionConfigured ?? aiStatus.configured))))) && (
             <section
               className="storybook-card mt-5 w-full rounded-2xl p-4 text-left"
               aria-label="Manual transcription"
             >
               <p className="font-serif text-lg text-forest">
-                Automatic transcription is temporarily unavailable
+                {editingTranscript
+                  ? "Edit transcript"
+                  : "Automatic transcription is temporarily unavailable"}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
                 Your original recording is saved. Listen below, then type or use your device’s
@@ -907,7 +850,7 @@ function ProcessingScreen() {
           )}
 
         <AnimatePresence>
-          {stage === "review" && draft?.summary && (
+          {stage === "review" && !editingTranscript && draft?.summary && (
             <motion.section
               initial={{ opacity: 0, y: 14 }}
               animate={{ opacity: 1, y: 0 }}
@@ -1027,20 +970,22 @@ function ProcessingScreen() {
               <div className="mt-3 flex flex-col gap-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    void (aiStatus?.configured
-                      ? handleApproveAndCreate()
-                      : handleSaveAudioOnlyStory())
-                  }
+                  onClick={() => {
+                    setManualTranscript(draft.approvedTranscript ?? draft.verbatimTranscript ?? "");
+                    setEditingTranscript(true);
+                  }}
+                  className="storybook-pill min-h-[42px] rounded-full px-4 text-xs font-medium text-forest"
+                >
+                  Edit transcript
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleApproveAndCreate()}
                   disabled={isApplyingCorrection || isRecordingCorrection}
                   className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-sage px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-forest disabled:opacity-50"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>
-                    {aiStatus?.configured
-                      ? "Yes, that’s right — Create 4 Scenes"
-                      : "Approve and Save Audio Story"}
-                  </span>
+                  <span>Approve and Open Storybook</span>
                 </button>
 
                 <Link

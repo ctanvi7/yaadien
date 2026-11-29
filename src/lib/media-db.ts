@@ -34,6 +34,7 @@ export interface PersistedSceneRecord {
   startSec: number;
   endSec: number;
   imagePrompt: string;
+  placeholderImage?: string;
   imageStatus: SceneImageStatus;
   imageBlob?: Blob;
   imageMimeType?: string;
@@ -208,23 +209,34 @@ export async function loadPersonalStoryById(id: string): Promise<PersistedPerson
   }
 }
 
-export async function updatePersonalStoryFavorite(id: string, isFavorite: boolean): Promise<void> {
-  const existing = await loadPersonalStoryById(id);
-  if (!existing) return;
-  await savePersonalStory({ ...existing, isFavorite });
+async function patchSavedStory(
+  id: string,
+  patch: (story: PersistedPersonalStory) => PersistedPersonalStory,
+) {
+  await runTx(STORIES_STORE, "readwrite", (store) => {
+    const request = store.get(id);
+    request.onsuccess = () => {
+      if (!isPersonalStory(request.result)) {
+        store.transaction.abort();
+        return;
+      }
+      store.put(patch(request.result));
+    };
+    return request;
+  });
 }
 
-export async function updatePersonalStoryScene(
+export function updatePersonalStoryFavorite(id: string, isFavorite: boolean): Promise<void> {
+  return patchSavedStory(id, (story) => ({ ...story, isFavorite }));
+}
+
+export function updatePersonalStoryScene(
   storyId: string,
   sceneId: string,
   patch: Partial<PersistedSceneRecord>,
-): Promise<PersistedPersonalStory | null> {
-  const existing = await loadPersonalStoryById(storyId);
-  if (!existing) throw new Error("The saved story is unavailable.");
-  const updated: PersistedPersonalStory = {
-    ...existing,
-    scenes: existing.scenes.map((scene) => (scene.id === sceneId ? { ...scene, ...patch } : scene)),
-  };
-  await savePersonalStory(updated);
-  return updated;
+): Promise<void> {
+  return patchSavedStory(storyId, (story) => ({
+    ...story,
+    scenes: story.scenes.map((scene) => (scene.id === sceneId ? { ...scene, ...patch } : scene)),
+  }));
 }

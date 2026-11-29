@@ -193,12 +193,12 @@ function StoryPlayback({ story }: { story: StoryItem }) {
           ) : (
             <motion.div key={activeScene.id} className="paper-surface relative h-full">
               <img
-                src="/illustrations/storybook-cottage.png"
+                src={activeScene.placeholderImage ?? "/illustrations/storybook-cottage.png"}
                 alt=""
                 className="h-full w-full object-cover"
               />
               <span className="absolute inset-x-4 top-20 mx-auto w-fit rounded-full bg-parchment px-3 py-1 text-center text-xs font-medium text-forest">
-                Placeholder watercolor · Audio story
+                Watercolor placeholder
               </span>
             </motion.div>
           )}
