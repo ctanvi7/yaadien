@@ -9,17 +9,27 @@ import {
   type ReactNode,
 } from "react";
 import {
+  claimAutomaticStoryImage,
+  claimStoryPlanning,
+  completeStoryPlanning,
   clearDraftMedia,
   loadDraftMedia,
   loadPersonalStories,
   saveDraftMedia,
   savePersonalStory,
+  savePersonalStoryIfAbsent,
   updatePersonalStoryFavorite,
   updatePersonalStoryScene,
   type PersistedDraftRecord,
   type PersistedPersonalStory,
   type PersistedSceneRecord,
 } from "./media-db";
+import { generateSceneImageFn, generateStoryScenesFn, getAiStatusFn } from "./gemini.functions";
+import {
+  recordIllustrationDiagnostics,
+  recordPlanningDiagnostic,
+} from "./illustration-diagnostics";
+import { finishApprovedStorybook, illustrateStorybook } from "./storybook-pipeline";
 import { INITIAL_STORIES, type StoryItem, type StoryScene } from "./story-data";
 
 export interface RecordedDraft {
@@ -339,18 +349,14 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
     [applyDraftRecord],
   );
 
-  const persistPersonalStory = useCallback(async (story: PersistedPersonalStory) => {
-    await savePersonalStory(story);
-    const storyItem = hydratePersonalStory(story, (url) => personalUrlsRef.current.push(url));
-    setPersonalStories((current) => [
-      storyItem,
-      ...current.filter((entry) => entry.id !== story.id),
-    ]);
-  }, []);
-
   const patchPersonalStoryScene = useCallback(
-    async (storyId: string, sceneId: string, patch: Partial<PersistedSceneRecord>) => {
-      await updatePersonalStoryScene(storyId, sceneId, patch);
+    async (
+      storyId: string,
+      sceneId: string,
+      patch: Partial<PersistedSceneRecord>,
+      automatic = false,
+    ) => {
+      if (!(await updatePersonalStoryScene(storyId, sceneId, patch, automatic))) return;
       const image =
         patch.imageBlob && patch.imageStatus === "ready"
           ? URL.createObjectURL(patch.imageBlob)
@@ -382,6 +388,106 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
   );
 
   const getStoryById = useCallback((id: string) => stories.find((s) => s.id === id), [stories]);
+
+  const startPlanning = useCallback(
+    async (id: string) => {
+      let status: Awaited<ReturnType<typeof getAiStatusFn>> | undefined;
+      const saved = await finishApprovedStorybook(id, {
+        claim: claimStoryPlanning,
+        complete: completeStoryPlanning,
+        plan: async (story) => {
+          status = await getAiStatusFn();
+          if (!status.configured)
+            return {
+              ok: false,
+              code: "AI_NOT_CONFIGURED",
+              planningFailure: "not-configured",
+              message: "Scene planning is not configured.",
+            };
+          return generateStoryScenesFn({
+            data: {
+              approvedTranscript: story.approvedTranscript,
+              verbatimTranscript: story.verbatimTranscript,
+              summary: story.summary,
+              facts: story.facts,
+              segments: story.planningSegments ?? [],
+              durationSec: story.durationSec,
+              detectedLanguage: story.language,
+              storyteller: story.storyteller,
+            },
+          });
+        },
+        onPlanning: (report) => {
+          if (status?.illustrationDebug) recordPlanningDiagnostic(id, report);
+        },
+      });
+      if (!saved) return;
+      setPersonalStories((current) =>
+        current.map((item) =>
+          item.id !== id
+            ? item
+            : {
+                ...item,
+                visualGuide: saved.visualGuide,
+                scenes: item.scenes.map((scene) => ({
+                  ...scene,
+                  imagePrompt:
+                    saved.scenes.find((entry) => entry.id === scene.id)?.imagePrompt ??
+                    scene.imagePrompt ??
+                    "",
+                })),
+              },
+        ),
+      );
+      if (!status?.imageConfigured) return;
+      await illustrateStorybook(
+        saved,
+        async (scene, sceneIndex) => {
+          const result = await generateSceneImageFn({
+            data: {
+              storyId: id,
+              storyTitle: saved.title,
+              visualGuide: saved.visualGuide,
+              scenePrompt: scene.imagePrompt,
+              sceneCaption: scene.caption,
+              visualSpec: scene.visualSpec,
+              groundedVisuals: saved.groundedVisuals,
+              sceneIndex,
+            },
+          });
+          recordIllustrationDiagnostics(id, result.diagnostics);
+          return result;
+        },
+        (sceneId, patch) => patchPersonalStoryScene(id, sceneId, patch, true),
+        async (sceneId) => Boolean(await claimAutomaticStoryImage(id, sceneId)),
+      );
+    },
+    [patchPersonalStoryScene],
+  );
+
+  useEffect(() => {
+    if (!storiesReady) return;
+    void loadPersonalStories().then((records) => {
+      for (const record of records) {
+        if (record.planning === "pending") void startPlanning(record.id).catch(() => {});
+      }
+    });
+  }, [startPlanning, storiesReady]);
+
+  const persistPersonalStory = useCallback(
+    async (record: PersistedPersonalStory) => {
+      const story =
+        record.planning === "pending" ? await savePersonalStoryIfAbsent(record) : record;
+      if (record.planning !== "pending") await savePersonalStory(story);
+      const storyItem = hydratePersonalStory(story, (url) => personalUrlsRef.current.push(url));
+      setPersonalStories((current) => [
+        storyItem,
+        ...current.filter((entry) => entry.id !== story.id),
+      ]);
+      if (story.planning === "pending") void startPlanning(story.id).catch(() => {});
+    },
+    [startPlanning],
+  );
 
   return (
     <StorybookContext.Provider

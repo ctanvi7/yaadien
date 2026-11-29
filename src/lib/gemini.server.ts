@@ -102,7 +102,7 @@ export function readGeminiConfig(
     textTimeoutMs: timeoutSetting(env["GEMINI_TEXT_TIMEOUT_MS"], 45_000),
     imageReviewModel:
       env["ILLUSTRATION_QUALITY_CHECK"] === "true"
-        ? env["GEMINI_VISION_MODEL"]?.trim() || DEFAULT_TEXT_MODEL
+        ? env["GEMINI_VISION_MODEL"]?.trim().replace(/^models\//, "") || DEFAULT_TEXT_MODEL
         : undefined,
     cloudflareImageSteps: parseCloudflareImageSteps(env["CLOUDFLARE_IMAGE_STEPS"]),
     imageTimeoutMs: timeoutSetting(env["GEMINI_IMAGE_TIMEOUT_MS"], 60_000),
@@ -342,9 +342,7 @@ async function postGenerateContent(
       ? cfg.imageTimeoutMs
       : operation === "transcription"
         ? cfg.transcriptionTimeoutMs
-        : operation === "scene planning"
-          ? Math.min(cfg.textTimeoutMs, 4_300)
-          : cfg.textTimeoutMs);
+        : cfg.textTimeoutMs);
   const requestBody = JSON.stringify(body);
   for (let attempt = 1; ; attempt++) {
     const result = await callProvider(
@@ -1028,7 +1026,10 @@ async function renderSceneImage(
           }),
         );
         if (!result.ok) {
-          diagnostics?.reviews.push({ result: "Unavailable", reason: result.reason });
+          diagnostics?.reviews.push({
+            result: "Unavailable",
+            reason: `${model}: ${result.reason}${result.status ? ` (HTTP ${result.status})` : ""}`,
+          });
           return null;
         }
         const raw = readFirstTextPart(result.payload as GeminiResponseBody);

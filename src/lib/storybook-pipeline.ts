@@ -1,6 +1,11 @@
 import { base64ToBlob } from "./audio-utils";
 import { localVisualSpec } from "./local-visual-plan";
-import type { PlanningDiagnostic, SceneImageResult, ScenePlanPayload, ScenePlanResult } from "./gemini-types";
+import type {
+  PlanningDiagnostic,
+  SceneImageResult,
+  ScenePlanPayload,
+  ScenePlanResult,
+} from "./gemini-types";
 import type {
   PersistedDraftRecord,
   PersistedPersonalStory,
@@ -8,7 +13,6 @@ import type {
 } from "./media-db";
 
 export const TRANSCRIPTION_DEADLINE_MS = 12_000;
-export const PLANNING_DEADLINE_MS = 5_000;
 export const WATERCOLOR_PLACEHOLDERS = [
   "/illustrations/storybook-cottage.png",
   "/illustrations/banyan-tree.png",
@@ -24,7 +28,10 @@ export async function withinDeadline<T>(request: Promise<T>, ms: number): Promis
     return await Promise.race([
       request,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new DeadlineError("The provider did not finish in time.")), ms);
+        timer = setTimeout(
+          () => reject(new DeadlineError("The provider did not finish in time.")),
+          ms,
+        );
       }),
     ]);
   } finally {
@@ -61,13 +68,17 @@ type StoryDraft = Pick<
   | "approvedTranscript"
   | "summary"
   | "facts"
->;
+> & { segments?: PersistedDraftRecord["segments"] };
 
 function fallbackPlan(transcript: string, duration: number): ScenePlanPayload {
   const words = transcript.trim().split(/\s+/);
-  const paragraphs = transcript.split(/\n+/u).map((line) => line.trim()).filter(Boolean);
+  const paragraphs = transcript
+    .split(/\n+/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
   const sentences = transcript.split(/(?<=[.!?।])\s+/u);
-  const beats = paragraphs.length === 4 ? paragraphs : sentences.length === 4 ? sentences : undefined;
+  const beats =
+    paragraphs.length === 4 ? paragraphs : sentences.length === 4 ? sentences : undefined;
   return {
     title: words.slice(0, 7).join(" ").slice(0, 90),
     era: "Family Memory",
@@ -106,32 +117,16 @@ export async function openApprovedStorybook(
   draft: StoryDraft,
   id: string,
   actions: {
-    plan?: () => Promise<ScenePlanResult>;
+    planInBackground?: boolean;
     save: (story: PersistedPersonalStory) => Promise<void>;
     open: (id: string) => Promise<void>;
-    onPlanning?: (diagnostic: PlanningDiagnostic) => void;
-    illustrate?: (story: PersistedPersonalStory) => void;
   },
 ) {
   const verbatimTranscript = draft.verbatimTranscript ?? "";
   const approvedTranscript = draft.approvedTranscript?.trim() || verbatimTranscript.trim();
   if (!approvedTranscript) throw new Error("An approved transcript is required.");
   const duration = draft.durationSec;
-  let providerPlan: ScenePlanResult | undefined;
-  if (actions.plan) {
-    try {
-      providerPlan = await withinDeadline(actions.plan(), PLANNING_DEADLINE_MS);
-    } catch (error) {
-      providerPlan = { ok: false, code: "UPSTREAM_ERROR", message: "Scene planning did not complete.",
-        planningFailure: error instanceof DeadlineError ? "client-deadline" : "transport" };
-    }
-  }
-  const plan = providerPlan?.ok ? providerPlan.data : fallbackPlan(approvedTranscript, duration);
-  actions.onPlanning?.(providerPlan?.ok ? { outcome: "structured" } : {
-    outcome: "fallback",
-    category: providerPlan?.planningFailure ?? (providerPlan ? "provider-error" : "not-configured"),
-    localVisualPages: plan.scenes.filter((scene) => scene.visualSpec).length,
-  });
+  const plan = fallbackPlan(approvedTranscript, duration);
   const story: PersistedPersonalStory = {
     id,
     title: plan.title,
@@ -151,6 +146,9 @@ export async function openApprovedStorybook(
     facts: draft.facts ?? [],
     visualGuide: plan.visualGuide,
     groundedVisuals: true,
+    ...(actions.planInBackground
+      ? { planning: "pending" as const, planningSegments: draft.segments }
+      : {}),
     scenes: plan.scenes.map((scene, index) => ({
       ...scene,
       id: `scene-${index + 1}`,
@@ -160,8 +158,71 @@ export async function openApprovedStorybook(
   };
   await actions.save(story);
   await actions.open(story.id);
-  actions.illustrate?.(story);
   return story;
+}
+
+// Keep the listening timeline and original captions stable while upgrading art.
+export function applyBackgroundPlan(story: PersistedPersonalStory, plan: ScenePlanPayload) {
+  return {
+    ...story,
+    visualGuide: plan.visualGuide,
+    scenes: story.scenes.map((scene, index) => {
+      if (
+        scene.manuallyRequested ||
+        scene.imageCorrection ||
+        scene.imageStatus !== "fallback" ||
+        scene.imageBlob
+      )
+        return scene;
+      const planned = plan.scenes[index];
+      return planned?.visualSpec
+        ? { ...scene, imagePrompt: planned.imagePrompt, visualSpec: planned.visualSpec }
+        : scene;
+    }),
+  };
+}
+
+export async function finishApprovedStorybook(
+  id: string,
+  actions: {
+    claim: (id: string) => Promise<PersistedPersonalStory | null>;
+    complete: (
+      id: string,
+      update: (story: PersistedPersonalStory) => PersistedPersonalStory,
+    ) => Promise<PersistedPersonalStory | null>;
+    plan: (story: PersistedPersonalStory) => Promise<ScenePlanResult>;
+    onPlanning?: (diagnostic: PlanningDiagnostic) => void;
+  },
+) {
+  const story = await actions.claim(id);
+  if (!story) return null;
+  let result: ScenePlanResult;
+  try {
+    // The server accepts a text timeout up to five minutes. Allow transport overhead.
+    result = await withinDeadline(actions.plan(story), 310_000);
+  } catch (error) {
+    result = {
+      ok: false,
+      code: "UPSTREAM_ERROR",
+      planningFailure: error instanceof DeadlineError ? "client-deadline" : "transport",
+      message: "Scene planning did not complete.",
+    };
+  }
+  const saved = await actions.complete(id, (latest) =>
+    result.ok && latest.approvedTranscript === story.approvedTranscript
+      ? applyBackgroundPlan(latest, result.data)
+      : latest,
+  );
+  actions.onPlanning?.(
+    result.ok
+      ? { outcome: "structured" }
+      : {
+          outcome: "fallback",
+          category: result.planningFailure ?? "provider-error",
+          localVisualPages: (saved ?? story).scenes.filter((scene) => scene.visualSpec).length,
+        },
+  );
+  return saved;
 }
 
 const activeIllustrations = new Set<string>();
@@ -174,6 +235,7 @@ export async function illustrateStorybook(
   story: PersistedPersonalStory,
   generate: (scene: PersistedSceneRecord, index: number) => Promise<SceneImageResult>,
   saveScene: (id: string, patch: Partial<PersistedSceneRecord>) => Promise<void>,
+  claimScene?: (id: string) => Promise<boolean>,
 ) {
   if (isIllustratingStory(story.id)) return;
   activeIllustrations.add(story.id);
@@ -183,7 +245,11 @@ export async function illustrateStorybook(
       if (Date.now() >= deadline) break;
       if (scene.imageStatus === "ready" || !scene.imagePrompt) continue;
       try {
-        await saveScene(scene.id, { imageStatus: "generating" });
+        if (claimScene) {
+          if (!(await claimScene(scene.id))) continue;
+        } else {
+          await saveScene(scene.id, { imageStatus: "generating" });
+        }
         const result = await generate(scene, index);
         if (result.ok) {
           await saveScene(scene.id, {

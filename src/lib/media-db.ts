@@ -36,6 +36,8 @@ export interface PersistedSceneRecord {
   imagePrompt: string;
   visualSpec?: SceneVisualSpec | undefined;
   imageCorrection?: string;
+  manuallyRequested?: boolean;
+  automaticImageStartedAt?: number;
   placeholderImage?: string;
   imageStatus: SceneImageStatus;
   imageBlob?: Blob;
@@ -62,6 +64,8 @@ export interface PersistedPersonalStory {
   facts: string[];
   visualGuide: string;
   groundedVisuals?: boolean;
+  planning?: "pending" | "started" | "finished";
+  planningSegments?: TranscriptSegment[] | undefined;
   scenes: PersistedSceneRecord[];
 }
 
@@ -149,6 +153,19 @@ export async function savePersonalStory(story: PersistedPersonalStory): Promise<
   await runTx(STORIES_STORE, "readwrite", (store) => store.put(story));
 }
 
+export async function savePersonalStoryIfAbsent(story: PersistedPersonalStory) {
+  const existing = await runTx(STORIES_STORE, "readwrite", (store) => {
+    const request = store.get(story.id);
+    request.addEventListener("success", () => {
+      if (request.result === undefined) store.add(story);
+    });
+    return request;
+  });
+  if (existing === undefined) return story;
+  if (!isPersonalStory(existing)) throw new Error("Saved story is unavailable.");
+  return existing;
+}
+
 function hasAudio(record: unknown): record is { audioBlob: Blob; durationSec: number } {
   if (!record || typeof record !== "object") return false;
   const { audioBlob, durationSec } = record as { audioBlob?: unknown; durationSec?: unknown };
@@ -214,8 +231,9 @@ export async function loadPersonalStoryById(id: string): Promise<PersistedPerson
 
 async function patchSavedStory(
   id: string,
-  patch: (story: PersistedPersonalStory) => PersistedPersonalStory,
+  patch: (story: PersistedPersonalStory) => PersistedPersonalStory | null,
 ) {
+  let updated: PersistedPersonalStory | null = null;
   await runTx(STORIES_STORE, "readwrite", (store) => {
     const request = store.get(id);
     request.onsuccess = () => {
@@ -223,23 +241,88 @@ async function patchSavedStory(
         store.transaction.abort();
         return;
       }
-      store.put(patch(request.result));
+      updated = patch(request.result);
+      if (updated) store.put(updated);
     };
     return request;
   });
+  return updated;
 }
 
-export function updatePersonalStoryFavorite(id: string, isFavorite: boolean): Promise<void> {
-  return patchSavedStory(id, (story) => ({ ...story, isFavorite }));
+export function claimStoryPlanning(id: string) {
+  return patchSavedStory(id, (story) =>
+    story.planning === "pending" ? { ...story, planning: "started" } : null,
+  );
 }
 
-export function updatePersonalStoryScene(
+export function completeStoryPlanning(
+  id: string,
+  apply: (story: PersistedPersonalStory) => PersistedPersonalStory,
+) {
+  return patchSavedStory(id, (story) =>
+    story.planning === "started"
+      ? { ...apply(story), planning: "finished", planningSegments: undefined }
+      : null,
+  );
+}
+
+export function claimAutomaticStoryImage(id: string, sceneId: string) {
+  return patchSavedStory(id, (story) => {
+    const scene = story.scenes.find((entry) => entry.id === sceneId);
+    if (
+      !scene ||
+      scene.imageStatus !== "fallback" ||
+      scene.manuallyRequested ||
+      scene.imageCorrection
+    )
+      return null;
+    return {
+      ...story,
+      scenes: story.scenes.map((entry) =>
+        entry.id === sceneId
+          ? { ...entry, imageStatus: "generating", automaticImageStartedAt: Date.now() }
+          : entry,
+      ),
+    };
+  });
+}
+
+export function markManualStoryImage(id: string, sceneId: string) {
+  return patchSavedStory(id, (story) => {
+    const scene = story.scenes.find((entry) => entry.id === sceneId);
+    if (
+      !scene ||
+      (scene.imageStatus === "generating" &&
+        Date.now() - (scene.automaticImageStartedAt ?? 0) < 120_000)
+    )
+      return null;
+    return {
+      ...story,
+      scenes: story.scenes.map((entry) =>
+        entry.id === sceneId ? { ...entry, manuallyRequested: true } : entry,
+      ),
+    };
+  });
+}
+
+export async function updatePersonalStoryFavorite(id: string, isFavorite: boolean): Promise<void> {
+  await patchSavedStory(id, (story) => ({ ...story, isFavorite }));
+}
+
+export async function updatePersonalStoryScene(
   storyId: string,
   sceneId: string,
   patch: Partial<PersistedSceneRecord>,
-): Promise<void> {
-  return patchSavedStory(storyId, (story) => ({
-    ...story,
-    scenes: story.scenes.map((scene) => (scene.id === sceneId ? { ...scene, ...patch } : scene)),
-  }));
+  automatic = false,
+): Promise<boolean> {
+  const updated = await patchSavedStory(storyId, (story) => {
+    const scene = story.scenes.find((entry) => entry.id === sceneId);
+    if (!scene || (automatic && (scene.manuallyRequested || scene.imageStatus !== "generating")))
+      return null;
+    return {
+      ...story,
+      scenes: story.scenes.map((entry) => (entry.id === sceneId ? { ...entry, ...patch } : entry)),
+    };
+  });
+  return Boolean(updated);
 }

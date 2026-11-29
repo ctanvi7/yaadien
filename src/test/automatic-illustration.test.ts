@@ -265,3 +265,30 @@ it("captures the exact Cloudflare prompts and repair decision only with local de
   const result = await runGenerateSceneImage(scene, readGeminiConfig(env), keylessDebug);
   expect(result).not.toHaveProperty("diagnostics");
 });
+
+it("keeps the original image and reports the configured vision model on a 404", async () => {
+  vi.stubEnv("ILLUSTRATION_DEBUG", "true");
+  try {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(painted(original))
+      .mockResolvedValueOnce(Response.json({ error: { status: "NOT_FOUND" } }, { status: 404 }));
+    const cfg = readGeminiConfig({
+      ...env,
+      ILLUSTRATION_QUALITY_CHECK: "true",
+      GEMINI_VISION_MODEL: "models/gemini-2.5-flash",
+    });
+    await expect(runGenerateSceneImage(scene, cfg, fetcher)).resolves.toMatchObject({
+      imageBase64: original,
+      diagnostics: {
+        reviews: [{ result: "Unavailable", reason: "gemini-2.5-flash: NOT_FOUND (HTTP 404)" }],
+      },
+    });
+    expect(String(fetcher.mock.calls[1]?.[0])).toContain(
+      "/models/gemini-2.5-flash:generateContent",
+    );
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
