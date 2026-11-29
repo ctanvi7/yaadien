@@ -1,5 +1,6 @@
 import { base64ToBlob } from "./audio-utils";
-import type { SceneImageResult, ScenePlanPayload, ScenePlanResult } from "./gemini-types";
+import { localVisualSpec } from "./local-visual-plan";
+import type { PlanningDiagnostic, SceneImageResult, ScenePlanPayload, ScenePlanResult } from "./gemini-types";
 import type {
   PersistedDraftRecord,
   PersistedPersonalStory,
@@ -15,13 +16,15 @@ export const WATERCOLOR_PLACEHOLDERS = [
   "/illustrations/scene-lantern-evening.png",
 ];
 
+class DeadlineError extends Error {}
+
 export async function withinDeadline<T>(request: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       request,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("The provider did not finish in time.")), ms);
+        timer = setTimeout(() => reject(new DeadlineError("The provider did not finish in time.")), ms);
       }),
     ]);
   } finally {
@@ -62,6 +65,9 @@ type StoryDraft = Pick<
 
 function fallbackPlan(transcript: string, duration: number): ScenePlanPayload {
   const words = transcript.trim().split(/\s+/);
+  const paragraphs = transcript.split(/\n+/u).map((line) => line.trim()).filter(Boolean);
+  const sentences = transcript.split(/(?<=[.!?।])\s+/u);
+  const beats = paragraphs.length === 4 ? paragraphs : sentences.length === 4 ? sentences : undefined;
   return {
     title: words.slice(0, 7).join(" ").slice(0, 90),
     era: "Family Memory",
@@ -71,17 +77,19 @@ function fallbackPlan(transcript: string, duration: number): ScenePlanPayload {
       const start = Math.floor((index * words.length) / 4);
       const end = Math.floor(((index + 1) * words.length) / 4);
       const caption = (
-        words.slice(start, end).join(" ") ||
+        (beats?.[index] ?? words.slice(start, end).join(" ")) ||
         words[Math.min(start, words.length - 1)] ||
         transcript
       ).slice(0, 240);
+      const visualSpec = localVisualSpec(caption);
       return {
         id: `scene-${index + 1}`,
         caption,
         originalCaption: caption,
         startSec: (index * duration) / 4,
         endSec: ((index + 1) * duration) / 4,
-        imagePrompt: caption,
+        imagePrompt: visualSpec?.action ?? "",
+        ...(visualSpec ? { visualSpec } : {}),
       };
     }),
   };
@@ -101,6 +109,7 @@ export async function openApprovedStorybook(
     plan?: () => Promise<ScenePlanResult>;
     save: (story: PersistedPersonalStory) => Promise<void>;
     open: (id: string) => Promise<void>;
+    onPlanning?: (diagnostic: PlanningDiagnostic) => void;
     illustrate?: (story: PersistedPersonalStory) => void;
   },
 ) {
@@ -112,11 +121,17 @@ export async function openApprovedStorybook(
   if (actions.plan) {
     try {
       providerPlan = await withinDeadline(actions.plan(), PLANNING_DEADLINE_MS);
-    } catch {
-      // The local plan is sufficient to open the storybook.
+    } catch (error) {
+      providerPlan = { ok: false, code: "UPSTREAM_ERROR", message: "Scene planning did not complete.",
+        planningFailure: error instanceof DeadlineError ? "client-deadline" : "transport" };
     }
   }
   const plan = providerPlan?.ok ? providerPlan.data : fallbackPlan(approvedTranscript, duration);
+  actions.onPlanning?.(providerPlan?.ok ? { outcome: "structured" } : {
+    outcome: "fallback",
+    category: providerPlan?.planningFailure ?? (providerPlan ? "provider-error" : "not-configured"),
+    localVisualPages: plan.scenes.filter((scene) => scene.visualSpec).length,
+  });
   const story: PersistedPersonalStory = {
     id,
     title: plan.title,

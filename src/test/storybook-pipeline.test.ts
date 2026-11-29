@@ -48,6 +48,9 @@ describe("deadline-safe storybook", () => {
       plan: () => new Promise<never>(() => {}),
       save,
       open,
+      onPlanning: (report) => expect(report).toMatchObject({
+        outcome: "fallback", category: "client-deadline", localVisualPages: 0,
+      }),
       illustrate: (story) => {
         events.push("illustrate");
         void illustrateStorybook(story, paint, saveScene);
@@ -60,15 +63,15 @@ describe("deadline-safe storybook", () => {
     expect(story.scenes.map((scene) => scene.placeholderImage)).toEqual(WATERCOLOR_PLACEHOLDERS);
     expect(story.scenes.map((scene) => scene.startSec)).toEqual([0, 6, 12, 18]);
     expect(story.scenes.every((scene) => scene.caption)).toBe(true);
-    expect(paint).toHaveBeenCalledTimes(1);
-    expect(saveScene).toHaveBeenCalledWith("scene-1", {
-      imageStatus: "failed",
-      imageError: "Quota unavailable",
-    });
+    expect(paint).not.toHaveBeenCalled();
+    expect(saveScene).not.toHaveBeenCalled();
   });
 
   it("upgrades placeholders in order when images arrive and skips completed scenes", async () => {
-    const story = await openApprovedStorybook(draft, "memory-upgrades", {
+    const story = await openApprovedStorybook({
+      ...draft,
+      approvedTranscript: Array(4).fill("Grandmother pours tea on the veranda.").join("\n"),
+    }, "memory-upgrades", {
       save: async () => {},
       open: async () => {},
     });

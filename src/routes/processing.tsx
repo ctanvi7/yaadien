@@ -1,4 +1,4 @@
-import { recordIllustrationDiagnostics } from "@/lib/illustration-diagnostics";
+import { recordIllustrationDiagnostics, recordPlanningDiagnostic } from "@/lib/illustration-diagnostics";
 import {
   getTranscriptForReview,
   illustrateStorybook,
@@ -387,6 +387,9 @@ function ProcessingScreen() {
       await openApprovedStorybook(draft, storyId, {
         save: persistPersonalStory,
         open,
+        ...(aiStatus?.illustrationDebug
+          ? { onPlanning: (report) => recordPlanningDiagnostic(storyId, report) }
+          : {}),
         ...(aiStatus?.configured
           ? {
               plan: () =>

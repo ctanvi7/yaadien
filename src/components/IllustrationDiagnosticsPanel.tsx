@@ -4,6 +4,7 @@ import {
   formatIllustrationDiagnostics,
   getEmptyIllustrationDiagnostics,
   getIllustrationDiagnostics,
+  getPlanningDiagnostic,
   subscribeToIllustrationDiagnostics,
 } from "@/lib/illustration-diagnostics";
 
@@ -14,6 +15,11 @@ export function IllustrationDiagnosticsPanel({ storyId }: { storyId: string }) {
     subscribeToIllustrationDiagnostics,
     () => getIllustrationDiagnostics(storyId),
     getEmptyIllustrationDiagnostics,
+  );
+  const planning = useSyncExternalStore(
+    subscribeToIllustrationDiagnostics,
+    () => getPlanningDiagnostic(storyId),
+    () => undefined,
   );
   useEffect(() => {
     let cancelled = false;
@@ -28,7 +34,7 @@ export function IllustrationDiagnosticsPanel({ storyId }: { storyId: string }) {
   }, []);
   if (!enabled) return null;
 
-  const text = formatIllustrationDiagnostics(reports);
+  const text = formatIllustrationDiagnostics(reports, planning);
   return (
     <section aria-label="Illustration diagnostics" className="mt-3 space-y-2 text-left">
       <h3 className="font-medium">Illustration diagnostics</h3>

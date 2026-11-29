@@ -1,4 +1,4 @@
-import type { SceneVisualSpec } from "./gemini-types";
+import type { PlanningDiagnostic, SceneVisualSpec } from "./gemini-types";
 
 export interface IllustrationDiagnostics {
   sceneIndex: number;
@@ -36,6 +36,21 @@ export function redactIllustrationDiagnostics(
       typeof value === "string" ? redact(value) : value,
     ),
   ) as IllustrationDiagnostics;
+}
+
+const planningReports = new Map<string, PlanningDiagnostic>();
+
+export function recordPlanningDiagnostic(id: string, report: PlanningDiagnostic) {
+  if (typeof window === "undefined") return;
+  planningReports.delete(id);
+  planningReports.set(id, report);
+  const oldest = planningReports.keys().next().value;
+  if (planningReports.size > 8 && oldest) planningReports.delete(oldest);
+  listeners.forEach((listener) => listener());
+}
+
+export function getPlanningDiagnostic(id: string) {
+  return planningReports.get(id);
 }
 
 const reports = new Map<string, Map<number, IllustrationDiagnostics>>();
@@ -78,9 +93,27 @@ export function getEmptyIllustrationDiagnostics() {
   return empty;
 }
 
-export function formatIllustrationDiagnostics(reports: readonly IllustrationDiagnostics[]) {
+export function formatIllustrationDiagnostics(
+  reports: readonly IllustrationDiagnostics[],
+  planning?: PlanningDiagnostic,
+) {
+  const explanations = {
+    "not-configured": "Scene planning was unavailable or disabled.",
+    "client-deadline": "The storybook deadline elapsed before the scene plan arrived.",
+    transport: "The scene-planning server call failed.",
+    "provider-timeout": "Gemini did not finish planning within its request budget.",
+    "provider-error": "Gemini failed to return a usable planning response.",
+    "provider-quota": "The provider reported exhausted planning quota.",
+    "request-rejected": "Gemini rejected the request (HTTP 400). Check model and schema support.",
+    "malformed-json": "The model returned empty or invalid JSON.",
+    "payload-shape": "The JSON did not match the four-scene payload schema.",
+    grounding: "One or more scene specifications failed transcript or English visual checks.",
+  };
   return JSON.stringify(
     {
+      planning: planning?.outcome === "fallback"
+        ? { ...planning, explanation: explanations[planning.category] }
+        : planning ?? { outcome: "No planning request captured in this tab" },
       scenes: Array.from(
         { length: 4 },
         (_, sceneIndex) =>

@@ -130,7 +130,7 @@ it("stops the saved story's batch on quota exhaustion and preserves its audio an
       mimeType: audio.type,
       durationSec: 12,
       detectedLanguage: "Kannada",
-      approvedTranscript: "ಅಜ್ಜಿ ಚಹಾ ಸುರಿಸಿದರು. Ajji poured tea in the courtyard.",
+      approvedTranscript: Array(4).fill("ಅಜ್ಜಿ ಚಹಾ ಸುರಿಸಿದರು.").join("\n"),
     },
     "memory-quota",
     { save: async () => {}, open: async () => {} },

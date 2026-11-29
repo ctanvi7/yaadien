@@ -61,7 +61,7 @@ export const STORYBOARD_DIRECTION = [
   "Storyboard what is physically visible. Give each page one clear verb and choose a close-up, medium, or establishing shot. Keep the action and essential objects large and clearly visible, with little empty space. Include 1–3 essential visible objects when supported (otherwise an empty list), and only the cast present in this moment. Skip vague emotional summaries. Keep watercolor style out of all fields.",
   "Build a character bible once: stable IDs, identity description (140 chars), ageGroup and gender (60 chars each), and hair, clothing and identityCues (100 chars each). Quote the approved passage supporting those details in sourceQuote. Use empty strings for unsupported details; never guess clothing, coverings, ages or gender. Use only visible IDs on each page and null for unknown characterCount.",
   "Each visualSpec must include a literal sourceQuote grounding its action and one verbatim objectQuotes entry per object, in order. Keep culturally specific terms when explicitly named. cast <=300 chars, action <=280, objects <=70 each, setting/continuity <=180, atmosphere/framing <=140.",
-  "imagePrompt is a concise English visual description (max 1200 chars) containing the same action and exact essential object names as visualSpec. caption is an English subtitle; originalCaption uses the spoken language. Use empty strings for unstated setting or atmosphere. Times cover the full audio; timing windows only help position scenes.",
+  "Write ALL visual fields and character profiles in concise concrete English, interpreting the approved original-language transcript directly. Preserve proper names by transliteration and authentic cultural details. Preserve literal evidence quotes and originalCaption in the source language. imagePrompt is a concise English visual description (max 1200 chars) showing the same action as visualSpec. caption is an English subtitle; originalCaption uses the spoken language. Use empty strings for unstated setting or atmosphere. Times cover the full audio; timing windows only help position scenes.",
   "Examples of evidence → visible scene (illustrative only; never copy these facts into another story):",
   'Hindi fairy tale: "यूरोप के एक महल के बाहर परी ने सिंड्रेला को नीला गाउन दिया।" → The fairy hands Cinderella a blue gown outside a European palace. Cast: fairy and Cinderella, count 2; object: blue gown; medium shot of the handoff. Europe is explicit here.',
   'Kannada memory: "ಕರ್ನಾಟಕದಲ್ಲಿ ಮಳೆ ಬೀಳುವಾಗ ಅಜ್ಜಿ ಸೀರೆಯಲ್ಲಿ ಜಗುಲಿಯ ಮೇಲೆ ಚಹಾ ಸುರಿಸಿದರು." → Grandmother in a sari pours tea on a veranda in Karnataka, rain beyond it. Cast: grandmother only; object: tea; frame her hands and the veranda.',
@@ -180,8 +180,10 @@ export function checkStoryboard(
       )
     )
       return null;
-    if (spec.objects.some((object) => !normalize(scene.imagePrompt).includes(normalize(object))))
-      return null;
+    if (/[\u0900-\u097f\u0c80-\u0cff]/u.test(
+      [spec.cast, spec.action, ...spec.objects, spec.setting, spec.framing,
+        spec.atmosphere, spec.continuity, scene.imagePrompt, ...ids.map((id) => cast.get(id))].join(" "),
+    )) return null;
     const visibleProfiles = ids.map((id) => cast.get(id)).join("; ");
     const visibleAction = `${spec.action} ${scene.imagePrompt}`;
     // Hair that performs the story action must be shown, regardless of artistic styling.

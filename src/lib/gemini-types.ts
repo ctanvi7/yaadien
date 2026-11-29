@@ -14,11 +14,20 @@ export type AiErrorCode =
   | "IMAGE_RATE_LIMITED"
   | "IMAGE_BUSY";
 
+export type PlanningFailure =
+  | "not-configured" | "client-deadline" | "transport" | "provider-timeout"
+  | "provider-error" | "provider-quota" | "request-rejected" | "malformed-json" | "payload-shape" | "grounding";
+
+export type PlanningDiagnostic =
+  | { outcome: "structured" }
+  | { outcome: "fallback"; category: PlanningFailure; localVisualPages: number };
+
 export interface AiErrorResult {
   ok: false;
   code: AiErrorCode;
   message: string;
   retryAfterMs?: number;
+  planningFailure?: PlanningFailure;
 }
 
 export interface AiStatusResult {
@@ -92,7 +101,7 @@ export const generatedSceneSchema = z.object({
   startSec: z.number().min(0),
   endSec: z.number().min(0),
   imagePrompt: z.string().min(1).max(1200),
-  visualSpec: sceneVisualSpecSchema.optional().catch(undefined),
+  visualSpec: sceneVisualSpecSchema.optional(),
 });
 
 export type GeneratedScene = z.infer<typeof generatedSceneSchema>;
