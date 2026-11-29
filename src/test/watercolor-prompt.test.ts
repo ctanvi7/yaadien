@@ -107,10 +107,16 @@ it("preserves an explicitly Indian setting and cultural details when the story c
 });
 
 it("treats Hindi as spoken language and preserves a fairy tale setting through planning", async () => {
+  const approved = "शाम को सिंड्रेला की कुटिया के बाहर परी ने उसकी पोशाक को नीले गाउन में बदल दिया।";
   const visualSpec = {
     cast: "Cinderella and her fairy godmother",
     action: "The fairy godmother transforms Cinderella's dress",
-    objects: ["blue gown", "magic wand", "pumpkin"],
+    objects: ["blue gown"],
+    visibleCharacterIds: ["cinderella", "fairy"],
+    characterCount: 2,
+    framing: "Medium shot",
+    sourceQuote: approved,
+    objectQuotes: ["नीले गाउन"],
     setting: "Outside Cinderella's cottage",
     atmosphere: "Evening",
     continuity: "",
@@ -120,13 +126,17 @@ it("treats Hindi as spoken language and preserves a fairy tale setting through p
     era: "Fairy tale",
     tags: ["Fairy tale"],
     visualGuide: "Cinderella wears a blue gown after the transformation.",
+    characters: [
+      { id: "cinderella", description: "Cinderella", sourceQuote: "सिंड्रेला" },
+      { id: "fairy", description: "The fairy", sourceQuote: "परी" },
+    ],
     scenes: Array.from({ length: 4 }, (_, index) => ({
       id: `scene-${index + 1}`,
       caption: visualSpec.action,
       originalCaption: "परी ने सिंड्रेला की पोशाक बदल दी।",
       startSec: index * 4,
       endSec: (index + 1) * 4,
-      imagePrompt: visualSpec.action,
+      imagePrompt: visualSpec.action + " into a blue gown.",
       visualSpec,
     })),
   };
@@ -136,7 +146,6 @@ it("treats Hindi as spoken language and preserves a fairy tale setting through p
     .mockResolvedValueOnce(
       Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(plan) }] } }] }),
     );
-  const approved = "परी ने सिंड्रेला की पोशाक को नीले गाउन में बदल दिया।";
   const result = await runGenerateStoryScenes(
     {
       approvedTranscript: approved,
@@ -153,11 +162,19 @@ it("treats Hindi as spoken language and preserves a fairy tale setting through p
   );
   expect(result).toMatchObject({
     ok: true,
-    data: { scenes: expect.arrayContaining([expect.objectContaining({ visualSpec })]) },
+    data: {
+      scenes: expect.arrayContaining([
+        expect.objectContaining({ visualSpec: expect.objectContaining(visualSpec) }),
+      ]),
+    },
   });
   const sent = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).contents[0].parts[0]
     .text as string;
   expect(sent).toContain("Detected language: Hindi");
-  expect(sent).toContain("Narrative language, storyteller and app theme do not imply a culture");
+  expect(sent).toContain("Narration language never determines culture");
+  expect(
+    JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).generationConfig.responseJsonSchema
+      .properties.scenes.minItems,
+  ).toBe(4);
   expect(sent).not.toContain("Indian watercolor storybook plan");
 });

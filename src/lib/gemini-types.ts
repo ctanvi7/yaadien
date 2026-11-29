@@ -72,6 +72,12 @@ export const sceneVisualSpecSchema = z.object({
   setting: z.string().trim().max(180),
   atmosphere: z.string().trim().max(140),
   continuity: z.string().trim().max(180),
+  characterCount: z.number().int().min(0).nullable().optional(),
+  visibleCharacterIds: z.array(z.string().min(1).max(30)).max(12).optional(),
+  framing: z.string().trim().max(140).optional(),
+  sourceQuote: z.string().trim().min(1).max(400).optional(),
+  objectQuotes: z.array(z.string().trim().min(1).max(180)).max(3).optional(),
+  castGuide: z.string().max(600).optional(),
 });
 
 export type SceneVisualSpec = z.infer<typeof sceneVisualSpecSchema>;
@@ -93,6 +99,16 @@ export const scenePlanPayloadSchema = z.object({
   era: z.string().min(1).max(80),
   tags: z.array(z.string().min(1).max(40)).min(1).max(5),
   visualGuide: z.string().min(1).max(1500),
+  characters: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(30),
+        description: z.string().trim().min(1).max(140),
+        sourceQuote: z.string().trim().min(1).max(300),
+      }),
+    )
+    .max(12)
+    .optional(),
   scenes: z.array(generatedSceneSchema).length(4),
 });
 

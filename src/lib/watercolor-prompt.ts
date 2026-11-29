@@ -32,10 +32,12 @@ export function describeWatercolorPrompt(input: WatercolorInput) {
             "action",
             ...(spec.objects.length ? ["objects"] : []),
             "cast",
-            ...(["setting", "atmosphere", "continuity"] as const).filter((key) => spec[key]),
+            ...(["setting", "atmosphere", "framing", "continuity"] as const).filter(
+              (key) => spec[key],
+            ),
           ]
         : [input.sceneCaption ? "sceneCaption" : "scenePrompt"],
-    sharedGuideUsed: Boolean(spec && !correction && input.visualGuide.trim()),
+    sharedGuideUsed: Boolean(spec && !correction && (spec.castGuide ?? input.visualGuide).trim()),
     legacyFieldsIgnored:
       !input.groundedVisuals && Boolean(input.visualSpec || input.visualGuide.trim()),
   };
@@ -53,6 +55,7 @@ export function buildWatercolorPrompt(input: WatercolorInput) {
           `On-screen cast only: ${spec.cast}`,
           spec.setting && `Setting: ${spec.setting}`,
           spec.atmosphere && `Time and atmosphere: ${spec.atmosphere}`,
+          spec.framing && `Framing: ${spec.framing}`,
           spec.continuity && `Continuity: ${spec.continuity}`,
         ].filter(Boolean)
       : [
@@ -63,6 +66,9 @@ export function buildWatercolorPrompt(input: WatercolorInput) {
   const direction = `Page ${input.sceneIndex + 1} of 4. ${ART_DIRECTION}`;
   const continuityLead = "Continuity for this scene’s cast and setting only: ";
   const budget = PROMPT_LIMIT - lead.length - direction.length - continuityLead.length - 2;
-  const guide = spec && !correction ? input.visualGuide.trim().slice(0, Math.max(0, budget)) : "";
+  const guide =
+    spec && !correction
+      ? (spec.castGuide ?? input.visualGuide).trim().slice(0, Math.max(0, budget))
+      : "";
   return [lead, guide ? continuityLead + guide : "", direction].filter(Boolean).join("\n");
 }

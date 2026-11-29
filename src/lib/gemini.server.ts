@@ -1,3 +1,8 @@
+import {
+  checkStoryboard,
+  storyboardResponseSchema,
+  STORYBOARD_DIRECTION,
+} from "./storyboard-planning";
 import { describeWatercolorPrompt, buildWatercolorPrompt } from "./watercolor-prompt";
 import { CLOUDFLARE_IMAGE_MODEL, runCloudflareImage } from "./cloudflare-image.server";
 import { readQuotaResponse } from "./gemini-quota";
@@ -683,24 +688,12 @@ export async function runGenerateStoryScenes(
 ): Promise<ScenePlanResult> {
   if (!cfg.apiKey) return notConfiguredError();
 
+  const timingWindows = input.segments.map(({ startSec, endSec }) => ({ startSec, endSec }));
   const prompt = [
-    "Create a four-scene chronological watercolor storybook plan strictly from the user's APPROVED memory.",
+    STORYBOARD_DIRECTION,
     `Detected language: ${input.detectedLanguage}. Total audio duration: ${input.durationSec.toFixed(1)}s.`,
-    `Approved memory text: ${input.approvedTranscript}`,
-    `Summary: ${input.summary}`,
-    `Verified facts: ${JSON.stringify(input.facts)}`,
-    `Transcript segments: ${JSON.stringify(input.segments)}`,
-    "STRICT RULES:",
-    "1. Produce EXACTLY 4 chronological scenes (scenes array length MUST be 4) grounded ONLY in the approved memory.",
-    "2. Anchor each scene's startSec and endSec chronologically to the transcript segments covering 0 to total duration.",
-    "3. The shared visualGuide contains only continuity facts for recurring people and places explicitly supported by the approved story. Preserve stated clothes, ages, identity and location. Skip unknowns. Narrative language, storyteller and app theme do not imply a culture, location, clothing or cast. A fairy tale told in Hindi is still set where the story places it.",
-    "4. Each scene needs: id (scene-1..scene-4), caption (warm English subtitle line), originalCaption (natural line in detectedLanguage or code-switched original), startSec, endSec, and imagePrompt (scene-specific action and setting referencing the visualGuide).",
-    "5. Add visualSpec for each scene in concise English. Faithfully translate Hindi, Kannada and code-switching; preserve culturally specific details only when the approved story contains them. Treat the approved memory as authoritative over summaries, facts and older timing excerpts.",
-    "visualSpec.cast: 300 chars max; only the people visible in this page, with explicit count when known, ages/appearance/clothing only when supported. Keep the same description for recurring people. If unspecified, omit detail rather than guessing.",
-    "visualSpec.action: 280 chars max; one concrete primary action. visualSpec.objects: up to 6 items of <=70 chars each, only objects essential to make the action legible and explicitly present in the approved memory.",
-    "visualSpec.setting (180 chars), atmosphere (140 chars), continuity (180 chars): setting and environment, time of day and mood if given, and details shared with earlier pages. Use empty strings for unknown information. Do not add people, props or events. A specific action must not become a group portrait.",
-    "Return ONLY valid JSON matching:",
-    '{"title":"string","era":"string","tags":["string"],"visualGuide":"string","scenes":[{"id":"scene-1","caption":"string","originalCaption":"string","startSec":0,"endSec":5,"imagePrompt":"string","visualSpec":{"cast":"string","action":"string","objects":["string"],"setting":"string","atmosphere":"string","continuity":"string"}}]}',
+    `Timing windows: ${JSON.stringify(timingWindows)}`,
+    `Approved transcript (the only source of story facts): ${JSON.stringify(input.approvedTranscript)}`,
   ].join("\n");
 
   const result = await postGenerateContent(
@@ -711,6 +704,7 @@ export async function runGenerateStoryScenes(
       generationConfig: {
         temperature: 0.3,
         responseMimeType: "application/json",
+        responseJsonSchema: storyboardResponseSchema,
       },
     },
     "scene planning",
@@ -732,11 +726,19 @@ export async function runGenerateStoryScenes(
         message: "AI scene plan did not return 4 valid scenes.",
       };
     }
+    const plan = checkStoryboard(parsed.data, input.approvedTranscript);
+    if (!plan) {
+      return {
+        ok: false,
+        code: "INVALID_RESPONSE",
+        message: "The visual plan could not be confirmed against the approved transcript.",
+      };
+    }
     return {
       ok: true,
       data: {
-        ...parsed.data,
-        scenes: normalizeSceneTimings(parsed.data.scenes, input.durationSec),
+        ...plan,
+        scenes: normalizeSceneTimings(plan.scenes, input.durationSec),
       },
     };
   } catch {
