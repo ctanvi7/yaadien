@@ -1,3 +1,4 @@
+import type { IllustrationDiagnostics } from "./illustration-diagnostics";
 import { z } from "zod";
 
 export type AiErrorCode =
@@ -27,6 +28,7 @@ export interface AiStatusResult {
   textModel: string;
   imageModel: string;
   imageConfigured?: boolean;
+  illustrationDebug?: boolean;
 }
 
 export const transcriptSegmentSchema = z.object({
@@ -122,7 +124,9 @@ export type ScenePlanPayload = z.infer<typeof scenePlanPayloadSchema>;
 
 export type ScenePlanResult = { ok: true; data: ScenePlanPayload } | AiErrorResult;
 
-export type SceneImageResult = { ok: true; mimeType: string; imageBase64: string } | AiErrorResult;
+export type SceneImageResult = (
+  { ok: true; mimeType: string; imageBase64: string } | AiErrorResult
+) & { diagnostics?: IllustrationDiagnostics };
 
 export const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
 export const MAX_AUDIO_BASE64_CHARS = Math.ceil((MAX_AUDIO_BYTES * 4) / 3) + 64;

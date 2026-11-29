@@ -1,3 +1,4 @@
+import { IllustrationDiagnosticsPanel } from "@/components/IllustrationDiagnosticsPanel";
 import { isIllustratingStory } from "@/lib/storybook-pipeline";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
@@ -69,6 +70,7 @@ function StoryPlayback({ story }: { story: StoryItem }) {
   const [ambientRainOn, setAmbientRainOn] = useState(false);
   const [largeFont, setLargeFont] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [showOriginalScript, setShowOriginalScript] = useState(false);
 
   const currentSceneIndex = Math.max(
@@ -350,7 +352,10 @@ function StoryPlayback({ story }: { story: StoryItem }) {
         </div>
 
         {personal && story.scenes.some((scene) => scene.imagePrompt) && (
-          <details className="mb-3 text-center text-xs text-forest">
+          <details
+            className="mb-3 text-center text-xs text-forest"
+            onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+          >
             <summary className="cursor-pointer font-medium">Advanced illustration options</summary>
             <Link
               to="/processing"
@@ -359,6 +364,7 @@ function StoryPlayback({ story }: { story: StoryItem }) {
             >
               Edit or retry illustrations
             </Link>
+            {advancedOpen && <IllustrationDiagnosticsPanel storyId={story.id} />}
           </details>
         )}
 
