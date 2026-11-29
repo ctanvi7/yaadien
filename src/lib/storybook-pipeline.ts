@@ -1,5 +1,5 @@
 import { base64ToBlob } from "./audio-utils";
-import { localVisualSpec } from "./local-visual-plan";
+import { localVisualSpec, splitLocalStoryBeats } from "./local-visual-plan";
 import type {
   PlanningDiagnostic,
   SceneImageResult,
@@ -72,13 +72,7 @@ type StoryDraft = Pick<
 
 function fallbackPlan(transcript: string, duration: number): ScenePlanPayload {
   const words = transcript.trim().split(/\s+/);
-  const paragraphs = transcript
-    .split(/\n+/u)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const sentences = transcript.split(/(?<=[.!?।])\s+/u);
-  const beats =
-    paragraphs.length === 4 ? paragraphs : sentences.length === 4 ? sentences : undefined;
+  const beats = splitLocalStoryBeats(transcript);
   return {
     title: words.slice(0, 7).join(" ").slice(0, 90),
     era: "Family Memory",
@@ -91,7 +85,7 @@ function fallbackPlan(transcript: string, duration: number): ScenePlanPayload {
         (beats?.[index] ?? words.slice(start, end).join(" ")) ||
         words[Math.min(start, words.length - 1)] ||
         transcript;
-      const visualSpec = localVisualSpec(caption.slice(0, 240));
+      const visualSpec = localVisualSpec(caption);
       return {
         id: `scene-${index + 1}`,
         caption,
@@ -217,11 +211,13 @@ export async function finishApprovedStorybook(
         : latest,
     !result.ok,
   );
+  const request = result.planningRequest ? { request: result.planningRequest } : {};
   actions.onPlanning?.(
     result.ok
-      ? { outcome: "structured" }
+      ? { outcome: "structured", ...request }
       : {
           outcome: "fallback",
+          ...request,
           category: result.planningFailure ?? "provider-error",
           localVisualPages: (saved ?? story).scenes.filter((scene) => scene.visualSpec).length,
         },

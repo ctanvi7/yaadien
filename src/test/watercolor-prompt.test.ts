@@ -136,7 +136,6 @@ it("treats Hindi as spoken language and preserves a fairy tale setting through p
       originalCaption: "परी ने सिंड्रेला की पोशाक बदल दी।",
       startSec: index * 4,
       endSec: (index + 1) * 4,
-      imagePrompt: visualSpec.action + " into a blue gown.",
       visualSpec,
     })),
   };
@@ -163,7 +162,7 @@ it("treats Hindi as spoken language and preserves a fairy tale setting through p
     ok: true,
     data: {
       scenes: expect.arrayContaining([
-        expect.objectContaining({ visualSpec: expect.objectContaining(visualSpec) }),
+        expect.objectContaining({ imagePrompt: visualSpec.action, visualSpec: expect.objectContaining(visualSpec) }),
       ]),
     },
   });

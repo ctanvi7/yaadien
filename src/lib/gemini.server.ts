@@ -25,13 +25,14 @@ import {
   MAX_AUDIO_BASE64_CHARS,
   correctionPayloadSchema,
   normalizeSceneTimings,
-  scenePlanPayloadSchema,
+  providerScenePlanPayloadSchema,
   type AiErrorResult,
   type AiStatusResult,
   type CorrectionResult,
   type SceneImageResult,
   type SceneVisualSpec,
   type ScenePlanResult,
+  type PlanningRequestTiming,
   type TranscribeResult,
   type TranscriptSegment,
 } from "./gemini-types";
@@ -188,6 +189,8 @@ function providerStatus(payload: unknown, fallback: string): string {
   return typeof status === "string" && allowed.includes(status) ? status : fallback;
 }
 
+type AttemptTiming = Pick<PlanningRequestTiming, "outcome" | "httpStatus" | "responseHeadersMs">;
+
 async function callProvider(
   cfg: GeminiRuntimeConfig,
   model: string,
@@ -197,6 +200,7 @@ async function callProvider(
   attempt: number,
   fetchImpl: typeof fetch,
   body?: string,
+  onAttempt?: (timing: AttemptTiming) => void,
 ): Promise<ProviderAttempt> {
   const started = Date.now();
   const controller = new AbortController();
@@ -232,6 +236,14 @@ async function callProvider(
     return { ok: false, status, reason: outcome, retryAfterMs: 0 };
   } finally {
     clearTimeout(timer);
+    onAttempt?.({
+      httpStatus: status,
+      responseHeadersMs: headersMs,
+      outcome: outcome === "TIMEOUT" ? "timeout"
+        : outcome === "NETWORK_ERROR" ? "network-error"
+        : outcome === "INVALID_RESPONSE" ? "invalid-response"
+        : outcome === "success" ? "success" : "http-error",
+    });
     console.info("[yaadein:gemini]", {
       operation,
       phase,
@@ -325,11 +337,12 @@ async function postGenerateContent(
   body: Record<string, unknown>,
   operation: Operation,
   fetchImpl: typeof fetch = fetch,
+  onAttempt?: (timing: AttemptTiming) => void,
 ): Promise<ProviderResult> {
   if (!cfg.apiKey) return notConfiguredError();
   if (!/^[a-zA-Z0-9._-]{1,100}$/.test(model))
     return operationError(operation, "invalid model name.");
-  // Scene planning has a short UI deadline. The generation request already validates model access.
+  // Planning uses one request path. Gemini validates model access during generation.
   if (operation !== "scene planning") {
     const modelError = await checkModel(cfg, model, operation, fetchImpl);
     if (modelError) return modelError;
@@ -354,6 +367,7 @@ async function postGenerateContent(
       attempt,
       fetchImpl,
       requestBody,
+      onAttempt,
     );
     if (result.ok) return { ok: true, payload: result.payload as GeminiResponseBody };
 
@@ -378,7 +392,12 @@ async function postGenerateContent(
     const delay = Math.max(500 * 2 ** (attempt - 1), result.retryAfterMs);
     // Image retries are limited to explicit rate-limit/unavailable rejections.
     // A lost response or deadline may mean the provider already painted the image.
-    if ((rejected || transientText) && attempt < 3 && delay + 1000 < deadline - Date.now()) {
+    // A rate-limit rejection with explicit retry advice is the only planning
+    // retry. A timeout, lost response or gateway failure might have been billed.
+    const canRetry = operation === "scene planning"
+      ? status === 429 && rejected && result.retryAfterMs > 0 && attempt === 1
+      : (rejected || transientText) && attempt < 3;
+    if (canRetry && delay + 1000 < deadline - Date.now()) {
       await new Promise((resolve) => setTimeout(resolve, delay));
       continue;
     }
@@ -719,7 +738,21 @@ export async function runGenerateStoryScenes(
   cfg: GeminiRuntimeConfig = readGeminiConfig(),
   fetchImpl: typeof fetch = fetch,
 ): Promise<ScenePlanResult> {
-  if (!cfg.apiKey) return notConfiguredError();
+  const started = Date.now();
+  const debug = process.env["ILLUSTRATION_DEBUG"] === "true";
+  let attempts = 0;
+  let last: AttemptTiming = { outcome: "not-sent", httpStatus: null, responseHeadersMs: null };
+  const diagnostics = (): { planningRequest?: PlanningRequestTiming } => debug ? {
+    planningRequest: {
+      model: /^gemini-[a-z0-9.-]{1,90}$/i.test(cfg.textModel) ? cfg.textModel : "(unrecognized model identifier)",
+      configuredTimeoutMs: cfg.textTimeoutMs,
+      durationMs: Date.now() - started,
+      attempts,
+      retried: attempts > 1,
+      ...last,
+    },
+  } : {};
+  if (!cfg.apiKey) return { ...notConfiguredError(), ...diagnostics() };
 
   const timingWindows = input.segments.map(({ startSec, endSec }) => ({ startSec, endSec }));
   const prompt = [
@@ -743,10 +776,12 @@ export async function runGenerateStoryScenes(
     },
     "scene planning",
     fetchImpl,
+    debug ? (timing) => { attempts++; last = timing; } : undefined,
   );
 
   if (!result.ok) return {
     ...result,
+    ...diagnostics(),
     planningFailure: result.planningFailure ??
       (result.code === "UPSTREAM_TIMEOUT" ? "provider-timeout" :
         result.code === "AI_NOT_CONFIGURED" ? "not-configured" : "provider-error"),
@@ -756,19 +791,19 @@ export async function runGenerateStoryScenes(
   try {
     body = JSON.parse(extractJsonString(text ?? ""));
   } catch {
-    return { ok: false, code: "INVALID_RESPONSE", planningFailure: "malformed-json", message: "AI returned empty or invalid scene JSON." };
+    return { ok: false, code: "INVALID_RESPONSE", planningFailure: "malformed-json", message: "AI returned empty or invalid scene JSON.", ...diagnostics() };
   }
-  const parsed = scenePlanPayloadSchema.safeParse(body);
+  const parsed = providerScenePlanPayloadSchema.safeParse(body);
   if (!parsed.success) return {
     ok: false, code: "INVALID_RESPONSE", planningFailure: "payload-shape",
-    message: "AI scene plan did not return four valid scenes.",
+    message: "AI scene plan did not return four valid scenes.", ...diagnostics(),
   };
   const plan = checkStoryboard(parsed.data, input.approvedTranscript);
   if (!plan) return {
     ok: false, code: "INVALID_RESPONSE", planningFailure: "grounding",
-    message: "The visual plan could not be confirmed against the approved transcript.",
+    message: "The visual plan could not be confirmed against the approved transcript.", ...diagnostics(),
   };
-  return { ok: true, data: { ...plan, scenes: normalizeSceneTimings(plan.scenes, input.durationSec) } };
+  return { ok: true, ...diagnostics(), data: { ...plan, scenes: normalizeSceneTimings(plan.scenes, input.durationSec) } };
 }
 
 interface SceneImageInput {
