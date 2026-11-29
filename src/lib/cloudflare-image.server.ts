@@ -6,6 +6,12 @@ interface CloudflareImageConfig {
   accountId: string;
   apiToken: string;
   timeoutMs: number;
+  steps?: number;
+}
+
+export function parseCloudflareImageSteps(value: string | undefined): number {
+  const steps = Number(value);
+  return Number.isInteger(steps) && steps >= 4 && steps <= 8 ? steps : 4;
 }
 
 export async function runCloudflareImage(
@@ -20,6 +26,7 @@ export async function runCloudflareImage(
       message: "Cloudflare illustrations are not configured on this server.",
     };
   }
+  const steps = parseCloudflareImageSteps(String(config.steps ?? 4));
   const started = Date.now();
   let httpStatus: number | null = null;
   let providerCodes: number[] = [];
@@ -32,7 +39,7 @@ export async function runCloudflareImage(
       {
         method: "POST",
         headers: { Authorization: `Bearer ${config.apiToken}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt, steps: 4 }),
+        body: JSON.stringify({ prompt, steps }),
         signal: controller.signal,
         redirect: "error",
       },
@@ -127,6 +134,7 @@ export async function runCloudflareImage(
     clearTimeout(timer);
     const diagnostic = {
       model: CLOUDFLARE_IMAGE_MODEL,
+      steps,
       durationMs: Date.now() - started,
       httpStatus,
       providerCodes,

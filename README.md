@@ -132,3 +132,47 @@ is 10,000 neurons per day across usage on the account, resetting at 00:00 UTC.
 Model availability and remaining credits can vary. The app never upgrades
 the account. Workers Paid plans can incur overage charges. When the free
 allocation is exhausted or generation fails, playback continues with placeholders.
+
+#### Compare watercolor rendering quality
+
+Deepavali Magic references the checked-in `public/illustrations/deepavali-diyas.png`.
+It entered the repository in the original Lovable build (`3681920`). The repo
+does not record the source model, seed, or a reproducible art-generation recipe.
+The bundled art is a visual benchmark independent of live rendering.
+
+The judge configuration keeps **FLUX.1 Schnell** at four steps by default. Try
+`CLOUDFLARE_IMAGE_STEPS=8` in the existing Docker `.env` and recreate the service
+with `docker compose up -d`. Cloudflare documents up to eight steps and notes
+that extra steps may improve detail at the cost of time and quota.
+Return the setting to `4` to restore the current judge configuration.
+No additional model is selected automatically.
+
+Cloudflare lists [FLUX.2 Klein 9B](https://developers.cloudflare.com/workers-ai/models/flux-2-klein-9b/)
+and documents [multipart REST reference images](https://developers.cloudflare.com/changelog/product/workers-ai/2/).
+Its response contains base64 image data. The model is priced in the shared
+[Workers AI quota](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+and is not explicitly listed as billing-required there. Account access and
+remaining free quota must still be checked. Run the optional comparison only
+on your existing Workers Free account with sufficient remaining allocation.
+
+To compare one non-private scene using your existing token, save its exact
+Yaadein visual prompt in `probes/scene.txt`. With FFmpeg available, prepare the
+approved style reference, then run the probe locally on Node 22 or later:
+
+```sh
+ffmpeg -i public/illustrations/deepavali-diyas.png -vf "scale=500:500:force_original_aspect_ratio=decrease" probes/deepavali-style.png
+node --env-file=.env scripts/compare-watercolors.mjs probes/scene.txt probes/deepavali-style.png
+```
+
+The probe uses the same scene prompt for Schnell at four and eight steps and
+Klein 9B, which additionally receives the style-only image instruction and
+the reference. It runs sequentially, saves images under
+`probes/watercolor-comparison/`, and records HTTP results and elapsed times
+in `results.json`. It does not send your audio or modify saved stories.
+Compare characters, actions, essential objects, recurring wardrobe,
+reference-subject leakage, paper texture, pigment, and lighting. Repeat with
+an adjacent scene to assess continuity. Use dashboard usage deltas for measured
+quota. Published rates are 4.80 neurons per 512×512 tile plus 9.60 per step for
+Schnell, and 1,363.64 for the first output megapixel plus 181.82 per input
+megapixel for Klein 9B. These rates are estimates for the comparison, and actual
+visual quality, latency, and usage need an account-authorized live run.
