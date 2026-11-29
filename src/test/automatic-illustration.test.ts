@@ -180,3 +180,54 @@ it("keeps the original if a repair exhausts quota and makes no more provider cal
     vi.unstubAllGlobals();
   }
 });
+
+it("repairs a covered essential hairstyle once without dropping it from the retry", async () => {
+  const appearanceReview = (visible: boolean) =>
+    Response.json({
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                text: JSON.stringify({
+                  characters: true,
+                  action: true,
+                  objects: true,
+                  setting: true,
+                  composition: true,
+                  appearance: visible,
+                  clearFailure: !visible,
+                  reason: visible ? "Golden hair visible" : "Essential hair covered",
+                }),
+              },
+            ],
+          },
+        },
+      ],
+    });
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(painted(original))
+    .mockResolvedValueOnce(appearanceReview(false))
+    .mockResolvedValueOnce(painted(better))
+    .mockResolvedValueOnce(appearanceReview(true));
+  const result = await runGenerateSceneImage(
+    {
+      ...scene,
+      visualSpec: {
+        ...scene.visualSpec,
+        cast: "Rapunzel and the prince",
+        action: "The prince climbs Rapunzel's golden hair",
+        objects: ["golden hair"],
+        appearanceFocus: "Very long golden hair visible and unobstructed; hair uncovered.",
+      },
+    },
+    readGeminiConfig({ ...env, ILLUSTRATION_QUALITY_CHECK: "true" }),
+    fetcher,
+  );
+  expect(result).toMatchObject({ ok: true, imageBase64: better });
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  const retry = JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body)).prompt;
+  expect(retry).toContain("Very long golden hair visible");
+  expect(retry).toContain("No headscarf, hijab, veil");
+});

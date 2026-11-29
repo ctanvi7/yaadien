@@ -13,7 +13,19 @@ export const storyboardResponseSchema = record({
   era: string,
   tags: array(string, 5),
   visualGuide: string,
-  characters: array(record({ id: string, description: string, sourceQuote: string }), 12),
+  characters: array(
+    record({
+      id: string,
+      description: string,
+      sourceQuote: string,
+      ageGroup: string,
+      gender: string,
+      hair: string,
+      clothing: string,
+      identityCues: string,
+    }),
+    12,
+  ),
   scenes: {
     ...array(
       record({
@@ -47,12 +59,13 @@ export const STORYBOARD_DIRECTION = [
   "You are an expert children's storybook storyboard artist and visual director. Plan exactly four chronological drawable pages.",
   "The approved transcript is the sole authority on people, relationships, ages, clothes, locations, objects and events. Narration language never determines culture, clothing, or ethnicity. Keep visual facts neutral where the transcript is silent.",
   "Storyboard what is physically visible. Give each page one clear verb and choose a close-up, medium, or establishing shot. Keep the action and essential objects large and clearly visible, with little empty space. Include 1–3 essential visible objects when supported (otherwise an empty list), and only the cast present in this moment. Skip vague emotional summaries. Keep watercolor style out of all fields.",
-  "Build characters once with stable IDs, concise identity and appearance (max 140 chars), and a verbatim sourceQuote from the approved transcript. Use only the visible IDs on each page; use null for unknown characterCount. The visualGuide is a short factual continuity summary.",
+  "Build a character bible once: stable IDs, identity description (140 chars), ageGroup and gender (60 chars each), and hair, clothing and identityCues (100 chars each). Quote the approved passage supporting those details in sourceQuote. Use empty strings for unsupported details; never guess clothing, coverings, ages or gender. Use only visible IDs on each page and null for unknown characterCount.",
   "Each visualSpec must include a literal sourceQuote grounding its action and one verbatim objectQuotes entry per object, in order. Keep culturally specific terms when explicitly named. cast <=300 chars, action <=280, objects <=70 each, setting/continuity <=180, atmosphere/framing <=140.",
   "imagePrompt is a concise English visual description (max 1200 chars) containing the same action and exact essential object names as visualSpec. caption is an English subtitle; originalCaption uses the spoken language. Use empty strings for unstated setting or atmosphere. Times cover the full audio; timing windows only help position scenes.",
   "Examples of evidence → visible scene (illustrative only; never copy these facts into another story):",
   'Hindi fairy tale: "यूरोप के एक महल के बाहर परी ने सिंड्रेला को नीला गाउन दिया।" → The fairy hands Cinderella a blue gown outside a European palace. Cast: fairy and Cinderella, count 2; object: blue gown; medium shot of the handoff. Europe is explicit here.',
   'Kannada memory: "ಕರ್ನಾಟಕದಲ್ಲಿ ಮಳೆ ಬೀಳುವಾಗ ಅಜ್ಜಿ ಸೀರೆಯಲ್ಲಿ ಜಗುಲಿಯ ಮೇಲೆ ಚಹಾ ಸುರಿಸಿದರು." → Grandmother in a sari pours tea on a veranda in Karnataka, rain beyond it. Cast: grandmother only; object: tea; frame her hands and the veranda.',
+  'Fairy tale: "The young woman Rapunzel lets very long golden hair down from the tower and the prince climbs it." → Medium shot of the prince climbing Rapunzel’s very long golden hair from the tower window. Keep her hair visible and unobstructed. Leave clothing unspecified.',
   'English/Hindi: "Two children ने rainwater में paper boats छोड़ीं।" → Two children release paper boats into rainwater. Cast: exactly two children; objects: paper boats, rainwater; low shot with both hands and the boats in frame. Leave ages, outfits, and geography unspecified.',
 ].join("\n");
 
@@ -72,6 +85,11 @@ const statedCounts: Record<string, number> = {
 // High-signal motifs from the examples. This is a narrow check, not a translation engine.
 const exampleMotifs = [
   { depiction: /\b(?:saris?|sarees?)\b/i, evidence: /\b(?:saris?|sarees?)\b|साड़ी|साडी|ಸೀರೆ/iu },
+  {
+    depiction: /\b(?:hijabs?|headscarves|headscarfs?|veils?|head coverings?)\b/i,
+    evidence:
+      /\b(?:hijabs?|headscarves|headscarfs?|veils?|head coverings?)\b|हिजाब|घूंघट|दुपट्टा|ಹಿಜಾಬ್|ಮುಸುಕು/iu,
+  },
   { depiction: /\bpumpkins?\b/i, evidence: /\bpumpkins?\b|कद्दू|ಕುಂಬಳಕಾಯಿ/iu },
   {
     depiction: /\bpaper boats?\b/i,
@@ -94,9 +112,22 @@ export function checkStoryboard(
     Boolean(quote?.trim() && source.includes(normalize(quote)));
   if (!plan.characters || plan.characters.some((character) => !grounded(character.sourceQuote)))
     return null;
-  if (plan.characters.some((character) => hasUnsupportedMotif(character.description, source)))
-    return null;
-  const cast = new Map(plan.characters.map((character) => [character.id, character.description]));
+  const cast = new Map(
+    plan.characters.map((character) => {
+      const profile = [
+        character.description,
+        character.ageGroup,
+        character.gender,
+        character.hair,
+        character.clothing,
+        character.identityCues,
+      ]
+        .filter(Boolean)
+        .join(", ");
+      return [character.id, profile] as const;
+    }),
+  );
+  if ([...cast.values()].some((profile) => hasUnsupportedMotif(profile, source))) return null;
   if (cast.size !== plan.characters.length) return null;
 
   const scenes = [];
@@ -151,14 +182,43 @@ export function checkStoryboard(
       return null;
     if (spec.objects.some((object) => !normalize(scene.imagePrompt).includes(normalize(object))))
       return null;
+    const visibleProfiles = ids.map((id) => cast.get(id)).join("; ");
+    const visibleAction = `${spec.action} ${scene.imagePrompt}`;
+    // Hair that performs the story action must be shown, regardless of artistic styling.
+    const hairIsEssential =
+      /\b(?:climb\w*|lower\w*|let\w*|hang\w*|flow\w*)\b/i.test(visibleAction) &&
+      /\bhair\b/i.test(visibleAction);
+    const visibleHair = hairIsEssential
+      ? [
+          ...new Set(
+            ids
+              .map((id) => plan.characters?.find((character) => character.id === id)?.hair)
+              .filter(
+                (hair) =>
+                  hair &&
+                  (/\blong\b/i.test(hair) ||
+                    visibleAction.toLowerCase().includes(hair.toLowerCase())),
+              ),
+          ),
+        ].join("; ")
+      : "";
+    const hasCoveringInScene = /\b(?:hijab|headscarf|veil|head covering|hood)\b/i.test(
+      `${spec.cast} ${spec.action} ${visibleProfiles} ${source}`,
+    );
     scenes.push({
       ...scene,
       visualSpec: {
         ...spec,
-        castGuide: ids
-          .map((id) => cast.get(id))
-          .join("; ")
-          .slice(0, 600),
+        castGuide: visibleProfiles.slice(0, 600),
+        ...(hairIsEssential
+          ? {
+              appearanceFocus:
+                `Keep ${visibleHair || "the hair used in the action"} fully visible and unobstructed${hasCoveringInScene ? "." : "; hair uncovered."}`.slice(
+                  0,
+                  220,
+                ),
+            }
+          : {}),
       },
     });
   }

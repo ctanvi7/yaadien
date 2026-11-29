@@ -82,3 +82,93 @@ it("rejects missing objects and unsupported additions without inventing replacem
   invented.scenes[0]!.imagePrompt += " beside a pumpkin";
   expect(checkStoryboard(invented, transcript)).toBeNull();
 });
+
+it("builds a story-supported Rapunzel character bible and puts uncovered golden hair in frame", () => {
+  const source =
+    "The young woman Rapunzel lowers her very long golden hair from the tower. The prince climbs her hair.";
+  const scene = {
+    caption: "The prince climbs Rapunzel's very long golden hair from the tower",
+    originalCaption: source,
+    imagePrompt: "The prince climbs Rapunzel's very long golden hair at the tower",
+    visualSpec: {
+      cast: "Rapunzel and the prince",
+      characterCount: 2,
+      action: "The prince climbs Rapunzel's very long golden hair",
+      objects: ["hair"],
+      setting: "The tower",
+      atmosphere: "",
+      continuity: "",
+      framing: "Medium shot of the climb",
+      visibleCharacterIds: ["rapunzel", "prince"],
+      sourceQuote: source,
+      objectQuotes: ["very long golden hair"],
+    },
+  };
+  const plan = scenePlanPayloadSchema.parse({
+    ...makePlan(),
+    visualGuide: "The tower and the long golden hair",
+    characters: [
+      {
+        id: "rapunzel",
+        description: "Rapunzel",
+        ageGroup: "young adult",
+        gender: "woman",
+        hair: "very long golden hair",
+        sourceQuote: "young woman Rapunzel lowers her very long golden hair",
+      },
+      { id: "prince", description: "The prince", sourceQuote: "The prince climbs her hair" },
+    ],
+    scenes: Array.from({ length: 4 }, (_, i) => ({
+      ...scene,
+      id: `scene-${i}`,
+      startSec: i,
+      endSec: i + 1,
+    })),
+  });
+  const result = checkStoryboard(plan, source);
+  expect(result).not.toBeNull();
+  const spec = result?.scenes[0]?.visualSpec;
+  expect(spec?.castGuide).toContain("Rapunzel, young adult, woman, very long golden hair");
+  expect(spec?.appearanceFocus).toContain(
+    "very long golden hair fully visible and unobstructed; hair uncovered",
+  );
+  const prompt = buildWatercolorPrompt({
+    groundedVisuals: true,
+    sceneIndex: 0,
+    scenePrompt: scene.imagePrompt,
+    visualGuide: "",
+    visualSpec: spec,
+  });
+  expect(prompt.split("\n")[0]).toContain("prince climbs");
+  expect(prompt).toContain("No headscarf, hijab, veil");
+  expect(prompt).toContain("Shot type: Medium shot");
+  expect(prompt).toContain("main characters prominent");
+  expect(prompt).toMatch(/luminous washes, rich but soft pigments/i);
+  expect(prompt).toContain("Avoid flat lighting, muddy color");
+  expect(prompt.length).toBeLessThanOrEqual(2048);
+
+  const person = plan.characters?.[0];
+  if (!person) throw new Error("Missing fixture character");
+  person.clothing = "a hijab";
+  expect(checkStoryboard(plan, source)).toBeNull();
+});
+
+it("keeps headwear exclusions scene-specific and preserves supported clothing", () => {
+  const scene = makePlan().scenes[0]!;
+  const prompt = buildWatercolorPrompt({
+    groundedVisuals: true,
+    sceneIndex: 0,
+    scenePrompt: scene.imagePrompt,
+    visualSpec: {
+      ...scene.visualSpec!,
+      cast: "Grandmother in an indigo sari",
+      framing: "Wide establishing shot",
+    },
+    visualGuide: "",
+  });
+  expect(prompt).toContain("Grandmother in an indigo sari");
+  expect(prompt).toContain("No unrelated characters or animals");
+  expect(prompt).toContain("invented cultural clothing");
+  expect(prompt).toContain("Shot type: Wide establishing shot");
+  expect(prompt).not.toContain("No headscarf");
+});

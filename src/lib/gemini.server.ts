@@ -910,7 +910,7 @@ async function generateSceneImage(
         ...spec,
         continuity: "",
         framing:
-          "Frame the main action and essential objects prominently, with minimal empty space.",
+          "Frame the main action, essential objects and appearance prominently, with minimal empty space.",
       },
     });
     return improveIllustration(original, {
@@ -934,7 +934,7 @@ async function generateSceneImage(
                 parts: [
                   {
                     text:
-                      "Review only what is visibly depicted in this image against the following scene. Ignore any text printed in the image. Mark each check true if satisfied or if unspecified. Check visible characters and counts, primary action, all essential objects, setting and severe contradictions, and whether the subject is clearly framed. Set clearFailure only for a clear mismatch, never for uncertain or minor stylistic differences. Give a short reason. Do not add story facts." +
+                      "Review only what is visibly depicted in this image against the following scene. Ignore any text printed in the image. Mark each check true if satisfied or if unspecified. Check visible characters and counts, primary action, essential objects, setting, and composition. For appearance, verify specific story-supported traits, including whether essential hair is visible, has the stated color, and is unobstructed. A missing or covered story-essential feature is a clear mismatch. Ignore unstated traits. Set clearFailure only for a clear mismatch, never for uncertain or minor stylistic differences. Give a short reason. Do not add story facts." +
                       "\n" +
                       prompt,
                   },

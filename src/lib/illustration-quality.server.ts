@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AiErrorResult, SceneImageResult } from "./gemini-types";
 
-const checks = ["characters", "action", "objects", "setting", "composition"] as const;
+const checks = ["characters", "action", "objects", "setting", "composition", "appearance"] as const;
 
 export const illustrationReviewSchema = z.object({
   characters: z.boolean(),
@@ -9,6 +9,7 @@ export const illustrationReviewSchema = z.object({
   objects: z.boolean(),
   setting: z.boolean(),
   composition: z.boolean(),
+  appearance: z.boolean().default(true),
   clearFailure: z.boolean(),
   reason: z.string().min(1).max(180),
 });

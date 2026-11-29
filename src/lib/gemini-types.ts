@@ -78,6 +78,7 @@ export const sceneVisualSpecSchema = z.object({
   sourceQuote: z.string().trim().min(1).max(400).optional(),
   objectQuotes: z.array(z.string().trim().min(1).max(180)).max(3).optional(),
   castGuide: z.string().max(600).optional(),
+  appearanceFocus: z.string().max(220).optional(),
 });
 
 export type SceneVisualSpec = z.infer<typeof sceneVisualSpecSchema>;
@@ -104,6 +105,11 @@ export const scenePlanPayloadSchema = z.object({
       z.object({
         id: z.string().min(1).max(30),
         description: z.string().trim().min(1).max(140),
+        ageGroup: z.string().trim().max(60).optional(),
+        gender: z.string().trim().max(60).optional(),
+        hair: z.string().trim().max(100).optional(),
+        clothing: z.string().trim().max(100).optional(),
+        identityCues: z.string().trim().max(100).optional(),
         sourceQuote: z.string().trim().min(1).max(300),
       }),
     )

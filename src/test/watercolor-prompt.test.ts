@@ -41,7 +41,7 @@ it("sends the paper-boat action and objects before continuity and art direction 
     "On-screen cast only: Exactly two children in blue and yellow raincoats",
   ]);
   expect(prompt).toContain(scene.visualGuide);
-  expect(prompt).toContain("Dreamy watercolor with a muted palette");
+  expect(prompt).toContain("Dreamy watercolor, hand-painted on textured ivory paper");
   expect(prompt).not.toContain("posing");
 });
 
