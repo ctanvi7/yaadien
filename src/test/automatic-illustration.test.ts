@@ -231,3 +231,37 @@ it("repairs a covered essential hairstyle once without dropping it from the retr
   expect(retry).toContain("Very long golden hair visible");
   expect(retry).toContain("No headscarf, hijab, veil");
 });
+
+it("captures the exact Cloudflare prompts and repair decision only with local debug enabled", async () => {
+  const cfg = readGeminiConfig({ ...env, ILLUSTRATION_QUALITY_CHECK: "true" });
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(painted(original))
+    .mockResolvedValueOnce(review(false))
+    .mockResolvedValueOnce(painted(better))
+    .mockResolvedValueOnce(review(true));
+  vi.stubEnv("ILLUSTRATION_DEBUG", "true");
+  try {
+    const result = await runGenerateSceneImage(scene, cfg, fetcher);
+    expect(result.diagnostics?.prompts.map((prompt) => prompt.text)).toEqual(
+      [0, 2].map((index) => JSON.parse(String(fetcher.mock.calls[index]?.[1]?.body)).prompt),
+    );
+    expect(result.diagnostics).toMatchObject({
+      provider: "cloudflare",
+      steps: 4,
+      visionEnabled: true,
+      reviews: [
+        { result: "Mismatch", reason: "Object absent" },
+        { result: "No clear mismatch", reason: "Object visible" },
+      ],
+      repair: { attempted: true, reason: "Clear mismatch in: objects." },
+      outcome: "Repair image selected",
+    });
+    expect(JSON.stringify(result.diagnostics)).not.toMatch(/test-token|test-key|imageBase64/);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  const keylessDebug = vi.fn<typeof fetch>().mockResolvedValueOnce(painted(original));
+  const result = await runGenerateSceneImage(scene, readGeminiConfig(env), keylessDebug);
+  expect(result).not.toHaveProperty("diagnostics");
+});

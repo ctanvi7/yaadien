@@ -32,15 +32,32 @@ export async function improveIllustration(
     repair: (timeoutMs: number) => Promise<SceneImageResult>;
     canRepair: () => boolean;
     onRepairFailure: (result: AiErrorResult) => void;
+    onRepairDecision?: (attempted: boolean, reason: string) => void;
   },
 ): Promise<Illustration> {
   const deadline = Date.now() + 20_000;
   try {
     const first = await options.review(original, 4000);
-    if (!first?.clearFailure || checks.every((field) => first[field]) || !options.canRepair())
+    if (!first?.clearFailure || checks.every((field) => first[field])) {
+      options.onRepairDecision?.(
+        false,
+        first ? "No clear mismatch found." : "Initial review unavailable.",
+      );
       return original;
+    }
+    if (!options.canRepair()) {
+      options.onRepairDecision?.(false, "Quota or cooldown prevented repair.");
+      return original;
+    }
     const repairBudget = Math.min(10_000, deadline - Date.now() - 4000);
-    if (repairBudget < 5000) return original;
+    if (repairBudget < 5000) {
+      options.onRepairDecision?.(false, "Insufficient time for repair.");
+      return original;
+    }
+    options.onRepairDecision?.(
+      true,
+      `Clear mismatch in: ${checks.filter((field) => !first[field]).join(", ")}.`,
+    );
 
     const replacement = await options.repair(repairBudget);
     if (!replacement.ok) {

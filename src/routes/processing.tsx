@@ -1,3 +1,4 @@
+import { recordIllustrationDiagnostics } from "@/lib/illustration-diagnostics";
 import {
   getTranscriptForReview,
   illustrateStorybook,
@@ -408,8 +409,8 @@ function ProcessingScreen() {
               illustrate: (story) => {
                 void illustrateStorybook(
                   story,
-                  (scene, sceneIndex) =>
-                    generateSceneImageFn({
+                  async (scene, sceneIndex) => {
+                    const result = await generateSceneImageFn({
                       data: {
                         storyId: story.id,
                         storyTitle: story.title,
@@ -420,7 +421,10 @@ function ProcessingScreen() {
                         groundedVisuals: story.groundedVisuals,
                         sceneIndex,
                       },
-                    }),
+                    });
+                    recordIllustrationDiagnostics(story.id, result.diagnostics);
+                    return result;
+                  },
                   (sceneId, patch) => patchPersonalStoryScene(story.id, sceneId, patch),
                 );
               },
@@ -468,6 +472,7 @@ function ProcessingScreen() {
           sceneIndex,
         },
       });
+      recordIllustrationDiagnostics(latest.id, imgRes.diagnostics);
       if (imgRes.ok) {
         const imageBlob = base64ToBlob(imgRes.imageBase64, imgRes.mimeType);
         const patch: Partial<PersistedSceneRecord> = {

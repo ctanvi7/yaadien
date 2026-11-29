@@ -1,4 +1,8 @@
 import {
+  redactIllustrationDiagnostics,
+  type IllustrationDiagnostics,
+} from "./illustration-diagnostics";
+import {
   improveIllustration,
   illustrationReviewResponseSchema,
   illustrationReviewSchema,
@@ -123,6 +127,7 @@ export function getGeminiStatus(
     textModel: cfg.textModel,
     imageModel: cfg.imageProvider === "cloudflare" ? CLOUDFLARE_IMAGE_MODEL : cfg.imageModel,
     imageConfigured: hasImageCredentials(cfg),
+    illustrationDebug: env["ILLUSTRATION_DEBUG"] === "true",
   };
 }
 
@@ -868,6 +873,49 @@ async function generateSceneImage(
   fetchImpl: typeof fetch,
   quota?: { canRepair: () => boolean; onRepairFailure: (result: AiErrorResult) => void },
 ): Promise<SceneImageResult> {
+  if (process.env["ILLUSTRATION_DEBUG"] !== "true") {
+    return renderSceneImage(input, cfg, fetchImpl, quota);
+  }
+  const spec = input.visualSpec;
+  const diagnostics: IllustrationDiagnostics = {
+    sceneIndex: input.sceneIndex,
+    provider: cfg.imageProvider,
+    steps: cfg.imageProvider === "cloudflare" ? cfg.cloudflareImageSteps : null,
+    visionEnabled: Boolean(cfg.imageReviewModel),
+    specification: spec
+      ? (Object.fromEntries(
+          Object.entries(spec).filter(([key]) => key !== "sourceQuote" && key !== "objectQuotes"),
+        ) as IllustrationDiagnostics["specification"])
+      : null,
+    castGuide: spec?.castGuide ?? input.visualGuide,
+    visibleCast: spec?.cast ?? "",
+    action: spec?.action ?? input.sceneCaption ?? input.scenePrompt,
+    objects: spec?.objects ?? [],
+    setting: spec?.setting ?? "",
+    framing: spec?.framing ?? "",
+    prompts: [],
+    reviews: [],
+    repair: { attempted: false, reason: "Review was not reached." },
+  };
+  const result = await renderSceneImage(input, cfg, fetchImpl, quota, diagnostics);
+  diagnostics.outcome ??= result.ok ? "Illustration available" : result.code;
+  return {
+    ...result,
+    diagnostics: redactIllustrationDiagnostics(diagnostics, [
+      cfg.apiKey,
+      cfg.cloudflareApiToken,
+      cfg.sttKey,
+    ]),
+  };
+}
+
+async function renderSceneImage(
+  input: SceneImageInput,
+  cfg: GeminiRuntimeConfig,
+  fetchImpl: typeof fetch,
+  quota?: { canRepair: () => boolean; onRepairFailure: (result: AiErrorResult) => void },
+  diagnostics?: IllustrationDiagnostics,
+): Promise<SceneImageResult> {
   const prompt = buildWatercolorPrompt(input);
   if (process.env["NODE_ENV"] === "development") {
     console.debug("[yaadein:scene-prompt]", {
@@ -889,6 +937,7 @@ async function generateSceneImage(
         description,
         fetchImpl,
       );
+    diagnostics?.prompts.push({ kind: "initial", text: prompt });
     const original = await paint(prompt, Math.min(cfg.imageTimeoutMs, 60_000));
     const model = cfg.imageReviewModel;
     const spec = input.groundedVisuals ? input.visualSpec : undefined;
@@ -899,8 +948,19 @@ async function generateSceneImage(
       !cfg.apiKey ||
       !model ||
       !/^[a-zA-Z0-9._-]{1,100}$/.test(model)
-    )
+    ) {
+      if (diagnostics)
+        diagnostics.repair.reason = !original.ok
+          ? "Initial image failed."
+          : !model
+            ? "Vision review disabled."
+            : !spec
+              ? "No grounded structured scene."
+              : input.imageCorrection
+                ? "Manual edit bypasses review."
+                : "Vision model or credentials unavailable.";
       return original;
+    }
 
     // The repair uses only the approved scene fields. The reviewer never rewrites the story.
     const repair = buildWatercolorPrompt({
@@ -913,10 +973,23 @@ async function generateSceneImage(
           "Frame the main action, essential objects and appearance prominently, with minimal empty space.",
       },
     });
-    return improveIllustration(original, {
+    const selected = await improveIllustration(original, {
       canRepair: quota?.canRepair ?? (() => true),
-      onRepairFailure: quota?.onRepairFailure ?? (() => {}),
-      repair: (timeoutMs) => paint(repair, timeoutMs),
+      onRepairFailure: (failure) => {
+        quota?.onRepairFailure(failure);
+        if (diagnostics) diagnostics.repair.reason += ` Repair request failed: ${failure.code}.`;
+      },
+      ...(diagnostics
+        ? {
+            onRepairDecision: (attempted: boolean, reason: string) => {
+              diagnostics.repair = { attempted, reason };
+            },
+          }
+        : {}),
+      repair: (timeoutMs) => {
+        diagnostics?.prompts.push({ kind: "repair", text: repair });
+        return paint(repair, timeoutMs);
+      },
       review: async (image, timeoutMs) => {
         // Base64 body stays below the inline Gemini limit and this optional call never retries.
         const result = await callProvider(
@@ -950,13 +1023,37 @@ async function generateSceneImage(
             },
           }),
         );
-        if (!result.ok) return null;
+        if (!result.ok) {
+          diagnostics?.reviews.push({ result: "Unavailable", reason: result.reason });
+          return null;
+        }
         const raw = readFirstTextPart(result.payload as GeminiResponseBody);
-        if (!raw) return null;
-        const parsed = illustrationReviewSchema.safeParse(JSON.parse(extractJsonString(raw)));
+        if (!raw) {
+          diagnostics?.reviews.push({ result: "Unavailable", reason: "Empty response" });
+          return null;
+        }
+        let json: unknown;
+        try {
+          json = JSON.parse(extractJsonString(raw));
+        } catch (error) {
+          diagnostics?.reviews.push({ result: "Unavailable", reason: "Invalid JSON" });
+          throw error;
+        }
+        const parsed = illustrationReviewSchema.safeParse(json);
+        diagnostics?.reviews.push(
+          parsed.success
+            ? {
+                result: parsed.data.clearFailure ? "Mismatch" : "No clear mismatch",
+                reason: parsed.data.reason,
+              }
+            : { result: "Unavailable", reason: "Invalid review fields" },
+        );
         return parsed.success ? parsed.data : null;
       },
     });
+    if (diagnostics)
+      diagnostics.outcome = selected === original ? "Initial image kept" : "Repair image selected";
+    return selected;
   }
 
   const result = await postGenerateContent(

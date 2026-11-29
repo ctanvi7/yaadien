@@ -192,3 +192,16 @@ gets at most one repair and two four-second reviews, with up to ten seconds
 for repair. A missing review, unclear result, provider error, or exhausted
 quota keeps the original image. This uses the configured accounts' existing
 quotas and does not change their billing settings.
+
+### Local illustration diagnostics
+
+Set `ILLUSTRATION_DEBUG=true` in your local server or Docker `.env` and
+recreate the service. Generate or retry a personal story in the same browser
+tab, then open **Advanced illustration options → Illustration diagnostics**.
+The copyable report includes the latest request for each of the four pages,
+the scene fields (excluding transcript evidence quotes), the initial and
+repair prompts, and any optional review. Existing images show no captured
+request until regenerated. Credentials, authorization headers and audio are
+excluded. Prompts can still contain story details, so keep debugging local
+and review the copied report before sharing. Reports are held only in the
+requesting tab's memory and disappear when it reloads or closes.
