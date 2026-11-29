@@ -74,7 +74,7 @@ it("rejects a contradictory count, unknown cast ID, and empty action", () => {
 
 it("rejects missing objects and unsupported additions without inventing replacements", () => {
   const missing = makePlan();
-  missing.scenes[0]!.visualSpec.objectQuotes = ["rainwater"];
+  missing.scenes[0]!.visualSpec!.objectQuotes = ["rainwater"];
   expect(checkStoryboard(missing, transcript)).toBeNull();
   const invented = makePlan();
   invented.scenes[0]!.visualSpec!.objects.push("pumpkin");
