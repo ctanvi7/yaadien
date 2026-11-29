@@ -1,4 +1,4 @@
-import { buildWatercolorPrompt } from "./watercolor-prompt";
+import { describeWatercolorPrompt, buildWatercolorPrompt } from "./watercolor-prompt";
 import { CLOUDFLARE_IMAGE_MODEL, runCloudflareImage } from "./cloudflare-image.server";
 import { readQuotaResponse } from "./gemini-quota";
 import { sniffRecordingMime } from "./audio-utils";
@@ -684,8 +684,8 @@ export async function runGenerateStoryScenes(
   if (!cfg.apiKey) return notConfiguredError();
 
   const prompt = [
-    "Create a 4-scene chronological Indian watercolor storybook plan strictly from the user's APPROVED memory.",
-    `Detected language: ${input.detectedLanguage}. Storyteller: ${input.storyteller}. Total audio duration: ${input.durationSec.toFixed(1)}s.`,
+    "Create a four-scene chronological watercolor storybook plan strictly from the user's APPROVED memory.",
+    `Detected language: ${input.detectedLanguage}. Total audio duration: ${input.durationSec.toFixed(1)}s.`,
     `Approved memory text: ${input.approvedTranscript}`,
     `Summary: ${input.summary}`,
     `Verified facts: ${JSON.stringify(input.facts)}`,
@@ -693,9 +693,9 @@ export async function runGenerateStoryScenes(
     "STRICT RULES:",
     "1. Produce EXACTLY 4 chronological scenes (scenes array length MUST be 4) grounded ONLY in the approved memory.",
     "2. Anchor each scene's startSec and endSec chronologically to the transcript segments covering 0 to total duration.",
-    "3. Create a shared visualGuide describing consistent character appearance, clothing, age, setting, and warm nostalgic hand-painted Indian watercolor storybook style (aged ivory paper, soft brushwork, delicate ink outlines, no text in images).",
+    "3. The shared visualGuide contains only continuity facts for recurring people and places explicitly supported by the approved story. Preserve stated clothes, ages, identity and location. Skip unknowns. Narrative language, storyteller and app theme do not imply a culture, location, clothing or cast. A fairy tale told in Hindi is still set where the story places it.",
     "4. Each scene needs: id (scene-1..scene-4), caption (warm English subtitle line), originalCaption (natural line in detectedLanguage or code-switched original), startSec, endSec, and imagePrompt (scene-specific action and setting referencing the visualGuide).",
-    "5. Add visualSpec for each scene in concise English. Faithfully translate Hindi, Kannada and code-switching; keep culturally specific details (e.g. sari, paper boats, rainwater). Treat the approved memory as authoritative over summaries, facts and older timing excerpts.",
+    "5. Add visualSpec for each scene in concise English. Faithfully translate Hindi, Kannada and code-switching; preserve culturally specific details only when the approved story contains them. Treat the approved memory as authoritative over summaries, facts and older timing excerpts.",
     "visualSpec.cast: 300 chars max; only the people visible in this page, with explicit count when known, ages/appearance/clothing only when supported. Keep the same description for recurring people. If unspecified, omit detail rather than guessing.",
     "visualSpec.action: 280 chars max; one concrete primary action. visualSpec.objects: up to 6 items of <=70 chars each, only objects essential to make the action legible and explicitly present in the approved memory.",
     "visualSpec.setting (180 chars), atmosphere (140 chars), continuity (180 chars): setting and environment, time of day and mood if given, and details shared with earlier pages. Use empty strings for unknown information. Do not add people, props or events. A specific action must not become a group portrait.",
@@ -753,6 +753,7 @@ interface SceneImageInput {
   sceneIndex: number;
   visualSpec?: SceneVisualSpec | undefined;
   imageCorrection?: string | undefined;
+  groundedVisuals?: boolean | undefined;
 }
 
 const inFlightImages = new Map<string, Promise<SceneImageResult>>();
@@ -781,6 +782,7 @@ export async function runGenerateSceneImage(
         input.sceneCaption,
         input.visualSpec,
         input.imageCorrection,
+        input.groundedVisuals,
         input.sceneIndex,
       ]),
     ),
@@ -836,6 +838,14 @@ async function generateSceneImage(
   fetchImpl: typeof fetch,
 ): Promise<SceneImageResult> {
   const prompt = buildWatercolorPrompt(input);
+  if (process.env["NODE_ENV"] === "development") {
+    console.debug("[yaadein:scene-prompt]", {
+      provider: cfg.imageProvider,
+      page: input.sceneIndex + 1,
+      ...describeWatercolorPrompt(input),
+      promptLength: prompt.length,
+    });
+  }
   if (cfg.imageProvider === "cloudflare") {
     return runCloudflareImage(
       {

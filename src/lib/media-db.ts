@@ -61,6 +61,7 @@ export interface PersistedPersonalStory {
   approvedTranscript: string;
   facts: string[];
   visualGuide: string;
+  groundedVisuals?: boolean;
   scenes: PersistedSceneRecord[];
 }
 

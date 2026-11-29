@@ -48,7 +48,24 @@ describe("Cloudflare story illustrations", () => {
       "waves goodbye",
     ].entries()) {
       await expect(
-        runGenerateSceneImage({ ...scene, sceneIndex: index, scenePrompt: action }, cfg, fetcher),
+        runGenerateSceneImage(
+          {
+            ...scene,
+            sceneIndex: index,
+            scenePrompt: action,
+            groundedVisuals: true,
+            visualSpec: {
+              action,
+              cast: "Ajji",
+              objects: [],
+              setting: "",
+              atmosphere: "",
+              continuity: "",
+            },
+          },
+          cfg,
+          fetcher,
+        ),
       ).resolves.toEqual({ ok: true, mimeType: "image/jpeg", imageBase64: image });
       const [url, options] = fetcher.mock.calls[index]!;
       expect(url).toBe(

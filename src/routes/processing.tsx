@@ -417,6 +417,7 @@ function ProcessingScreen() {
                         scenePrompt: scene.imagePrompt,
                         sceneCaption: scene.caption,
                         visualSpec: scene.visualSpec,
+                        groundedVisuals: story.groundedVisuals,
                         sceneIndex,
                       },
                     }),
@@ -458,10 +459,11 @@ function ProcessingScreen() {
         data: {
           storyId: createdStory.id,
           storyTitle: createdStory.title,
-          visualGuide: createdStory.visualGuide,
+          visualGuide: latest.visualGuide,
           scenePrompt: savedScene.imagePrompt || savedScene.caption,
           sceneCaption: savedScene.caption,
           visualSpec: savedScene.visualSpec,
+          groundedVisuals: latest.groundedVisuals,
           imageCorrection: correctedDescription ?? savedScene.imageCorrection,
           sceneIndex,
         },
@@ -1069,7 +1071,7 @@ function ProcessingScreen() {
                             id: scene.id,
                             description: (
                               scene.imageCorrection ??
-                              (scene.visualSpec
+                              (createdStory.groundedVisuals && scene.visualSpec
                                 ? [
                                     scene.visualSpec.cast,
                                     scene.visualSpec.action,
@@ -1078,7 +1080,7 @@ function ProcessingScreen() {
                                   ]
                                     .filter(Boolean)
                                     .join(". ")
-                                : scene.imagePrompt)
+                                : scene.caption)
                             ).slice(0, 600),
                           })
                         }

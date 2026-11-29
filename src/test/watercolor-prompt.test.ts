@@ -1,10 +1,15 @@
 import { expect, it, vi } from "vitest";
 import { sceneVisualSpecSchema } from "@/lib/gemini-types";
-import { readGeminiConfig, runGenerateSceneImage } from "@/lib/gemini.server";
+import {
+  readGeminiConfig,
+  runGenerateSceneImage,
+  runGenerateStoryScenes,
+} from "@/lib/gemini.server";
 import { buildWatercolorPrompt } from "@/lib/watercolor-prompt";
 
 const scene = {
   storyTitle: "Paper boats",
+  groundedVisuals: true,
   sceneIndex: 1,
   sceneCaption: "Two children launch paper boats in rainwater.",
   scenePrompt: "A group posing in the lane.",
@@ -36,7 +41,7 @@ it("sends the paper-boat action and objects before continuity and art direction 
     "On-screen cast only: Exactly two children in blue and yellow raincoats",
   ]);
   expect(prompt).toContain(scene.visualGuide);
-  expect(prompt).toContain("Dreamy, muted Indian family storybook watercolor");
+  expect(prompt).toContain("Dreamy watercolor with a muted palette");
   expect(prompt).not.toContain("posing");
 });
 
@@ -56,5 +61,103 @@ it("uses the saved caption for older pages and a user correction replaces stale 
   const prompt = buildWatercolorPrompt({ ...scene, imageCorrection: correction });
   expect(prompt.split("\n")[0]).toBe("Scene action and required objects: " + correction);
   expect(prompt).not.toContain("Two children launch folded paper boats");
-  expect(prompt).toContain(scene.visualGuide);
+  expect(prompt).not.toContain(scene.visualGuide);
+});
+
+it("uses a saved Cinderella caption instead of a legacy cast, and sends a new edit to Cloudflare", async () => {
+  const legacy = {
+    ...scene,
+    groundedVisuals: false,
+    sceneCaption:
+      "Cinderella's fairy godmother transforms her dress into a blue gown beside a pumpkin.",
+    scenePrompt: "Two women in sarees pose with a child.",
+    visualGuide: "Indian village; women in sarees and a grandchild.",
+  };
+  const prompt = buildWatercolorPrompt(legacy);
+  expect(prompt).toContain(legacy.sceneCaption);
+  expect(prompt).not.toMatch(/Indian|sarees|grandchild|posing/i);
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(Response.json({ success: true, result: { image: "/9j/AQIDBAUGBwgJ" } }));
+  const cfg = readGeminiConfig({
+    IMAGE_PROVIDER: "cloudflare",
+    CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+    CLOUDFLARE_API_TOKEN: "test-token",
+  });
+  const correction =
+    "Show Cinderella in a blue gown and her fairy godmother pointing a wand at the pumpkin.";
+  await runGenerateSceneImage({ ...legacy, imageCorrection: correction }, cfg, fetcher);
+  const sent = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).prompt as string;
+  expect(sent.split("\n")[0]).toContain(correction);
+  expect(sent).not.toMatch(/Indian|sarees|grandchild|paper boats/i);
+});
+
+it("preserves an explicitly Indian setting and cultural details when the story calls for them", () => {
+  const prompt = buildWatercolorPrompt({
+    ...scene,
+    visualSpec: {
+      ...scene.visualSpec,
+      setting: "A lane in a Karnataka village during the monsoon",
+      cast: "Two children and their grandmother in an indigo sari",
+    },
+  });
+  expect(prompt).toContain("Karnataka village");
+  expect(prompt).toContain("indigo sari");
+  expect(prompt).toContain("Show prominently: paper boats, rainwater.");
+});
+
+it("treats Hindi as spoken language and preserves a fairy tale setting through planning", async () => {
+  const visualSpec = {
+    cast: "Cinderella and her fairy godmother",
+    action: "The fairy godmother transforms Cinderella's dress",
+    objects: ["blue gown", "magic wand", "pumpkin"],
+    setting: "Outside Cinderella's cottage",
+    atmosphere: "Evening",
+    continuity: "",
+  };
+  const plan = {
+    title: "Cinderella",
+    era: "Fairy tale",
+    tags: ["Fairy tale"],
+    visualGuide: "Cinderella wears a blue gown after the transformation.",
+    scenes: Array.from({ length: 4 }, (_, index) => ({
+      id: `scene-${index + 1}`,
+      caption: visualSpec.action,
+      originalCaption: "परी ने सिंड्रेला की पोशाक बदल दी।",
+      startSec: index * 4,
+      endSec: (index + 1) * 4,
+      imagePrompt: visualSpec.action,
+      visualSpec,
+    })),
+  };
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ supportedGenerationMethods: ["generateContent"] }))
+    .mockResolvedValueOnce(
+      Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(plan) }] } }] }),
+    );
+  const approved = "परी ने सिंड्रेला की पोशाक को नीले गाउन में बदल दिया।";
+  const result = await runGenerateStoryScenes(
+    {
+      approvedTranscript: approved,
+      verbatimTranscript: approved,
+      summary: approved,
+      facts: [],
+      segments: [],
+      durationSec: 16,
+      detectedLanguage: "Hindi",
+      storyteller: "Family Elder",
+    },
+    readGeminiConfig({ GEMINI_API_KEY: "test-key" }),
+    fetcher,
+  );
+  expect(result).toMatchObject({
+    ok: true,
+    data: { scenes: expect.arrayContaining([expect.objectContaining({ visualSpec })]) },
+  });
+  const sent = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).contents[0].parts[0]
+    .text as string;
+  expect(sent).toContain("Detected language: Hindi");
+  expect(sent).toContain("Narrative language, storyteller and app theme do not imply a culture");
+  expect(sent).not.toContain("Indian watercolor storybook plan");
 });
