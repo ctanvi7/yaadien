@@ -36,8 +36,10 @@ above the configured budget plus up to five seconds for model validation.
 Gemini model lookups check model access and generation capability. When the
 catalog omits modality metadata, the actual generation request checks media
 compatibility. The server logs the operation, model, attempt, latency, HTTP
-status, and a sanitized outcome code. Explicit HTTP 429 and 503 rejections can
-be retried within the deadline. Image timeouts and disconnected responses
+status, and a sanitized outcome code. Scene planning can retry once after a temporary HTTP 429 with explicit
+retry advice, within the same timeout budget. Timeouts, uncertain network or
+gateway errors, and exhausted quotas do not trigger another planning request.
+Other model operations keep their own retry policies. Image timeouts and disconnected responses
 require an explicit single-scene retry because their provider outcome is unknown.
 Approved stories are saved before the painting screen opens. The player opens
 automatically after all four images are saved. After 20 seconds, or as soon as a
@@ -211,6 +213,7 @@ Set `ILLUSTRATION_DEBUG=true` in your local server or Docker `.env` and
 recreate the service. Generate or retry a personal story in the same browser
 tab, then open **Advanced illustration options → Illustration diagnostics**.
 The copyable report includes the latest request for each of the four pages,
+the planning model, timeout, elapsed time, HTTP status and attempt count,
 the scene fields (excluding transcript evidence quotes), the initial and
 repair prompts, and any optional review. Existing images show no captured
 request until regenerated. Credentials, authorization headers and audio are

@@ -15,12 +15,32 @@ export type AiErrorCode =
   | "IMAGE_BUSY";
 
 export type PlanningFailure =
-  | "not-configured" | "client-deadline" | "transport" | "provider-timeout"
-  | "provider-error" | "provider-quota" | "request-rejected" | "malformed-json" | "payload-shape" | "grounding";
+  | "not-configured"
+  | "client-deadline"
+  | "transport"
+  | "provider-timeout"
+  | "provider-error"
+  | "provider-quota"
+  | "request-rejected"
+  | "malformed-json"
+  | "payload-shape"
+  | "grounding";
 
-export type PlanningDiagnostic =
+export interface PlanningRequestTiming {
+  model: string;
+  configuredTimeoutMs: number;
+  durationMs: number;
+  attempts: number;
+  retried: boolean;
+  outcome: "success" | "timeout" | "http-error" | "network-error" | "invalid-response" | "not-sent";
+  httpStatus: number | null;
+  responseHeadersMs: number | null;
+}
+
+export type PlanningDiagnostic = (
   | { outcome: "structured" }
-  | { outcome: "fallback"; category: PlanningFailure; localVisualPages: number };
+  | { outcome: "fallback"; category: PlanningFailure; localVisualPages: number }
+) & { request?: PlanningRequestTiming };
 
 export interface AiErrorResult {
   ok: false;
@@ -129,9 +149,26 @@ export const scenePlanPayloadSchema = z.object({
   scenes: z.array(generatedSceneSchema).length(4),
 });
 
+// Provider output can omit the duplicate prompt. The existing renderer uses
+// the grounded visual spec, and saved stories still carry an imagePrompt.
+export const providerScenePlanPayloadSchema = scenePlanPayloadSchema.extend({
+  scenes: z
+    .array(
+      generatedSceneSchema
+        .extend({ imagePrompt: generatedSceneSchema.shape.imagePrompt.optional() })
+        .transform((scene) => ({
+          ...scene,
+          imagePrompt: scene.imagePrompt ?? scene.visualSpec?.action ?? "",
+        })),
+    )
+    .length(4),
+});
+
 export type ScenePlanPayload = z.infer<typeof scenePlanPayloadSchema>;
 
-export type ScenePlanResult = { ok: true; data: ScenePlanPayload } | AiErrorResult;
+export type ScenePlanResult = ({ ok: true; data: ScenePlanPayload } | AiErrorResult) & {
+  planningRequest?: PlanningRequestTiming;
+};
 
 export type SceneImageResult = (
   { ok: true; mimeType: string; imageBase64: string } | AiErrorResult

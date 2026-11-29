@@ -4,8 +4,9 @@ import type { SceneVisualSpec } from "./gemini-types";
 // Unknown actions or incompatible combinations remain placeholders.
 export function localVisualSpec(beat: string): SceneVisualSpec | undefined {
   if (/\b(?:never|not|instead of)\b|नहीं|ಇಲ್ಲ/iu.test(beat)) return undefined;
-  const has = (pattern: RegExp) => pattern.test(beat);
-  const rapunzel = has(/\bRapunzel\b|रैपुंज[़]?ेल|रापुंज[़]?ेल|रॅपुंजेल|रॅपन्ज[़]?ेल|रॅपंज[़]?ेल/iu);
+  const text = beat.normalize("NFC");
+  const has = (pattern: RegExp) => pattern.test(text);
+  const rapunzel = has(/\bRapunzel\b|र[ैॅा]प(?:ुं|ं|न्|ुन)?ज[़]?ेल|र[ैॅा]पुंज़ल|ರಾಪುಂಜೆಲ್/iu);
   const prince = has(/\bprince\b|राजकुमार|ರಾಜಕುಮಾರ/iu);
   const cinderella = has(/\bCinderella\b|सिंड्रेला|ಸಿಂಡ್ರೆಲಾ/iu);
   const hair = has(/\bhair\b|बाल|ಕೂದಲು/iu);
@@ -13,39 +14,154 @@ export function localVisualSpec(beat: string): SceneVisualSpec | undefined {
   const long = has(/\blong\b|लंब|लम्ब|ಉದ್ದ/iu);
   const tower = has(/\btower\b|मीनार|टावर|ಗೋಪುರ/iu);
   const window = has(/\bwindow\b|खिड़की|खिडकी|ಕಿಟಕಿ/iu);
-  const meadow = has(/\bmeadow\b|घास के मैदान|ಹುಲ್ಲುಗಾವಲು/iu);
+  const meadow = has(/\b(?:meadow|field)\b|मैदान|ಹುಲ್ಲುಗಾವಲು|ಮೈದಾನ/iu);
   const hairDescription = [long && "long", golden && "golden", "hair"].filter(Boolean).join(" ");
-  const towerDescription = [has(/\btall\b|ऊँची|ऊंची|ಎತ್ತರ/iu) && "tall", has(/\bstone\b|पत्थर|ಕಲ್ಲು/iu) && "stone", "tower"].filter(Boolean).join(" ");
-  const make = (cast: string, action: string, objects: string[], setting: string): SceneVisualSpec => ({
-    cast, action, objects, setting, atmosphere: "", continuity: "", framing: "Medium shot",
-    sourceQuote: beat.slice(0, 400),
+  const towerDescription = [
+    has(/\btall\b|ऊँच[ीेा]|ऊंच[ीेा]|ಎತ್ತರ/iu) && "tall",
+    has(/\bstone\b|पत्थर|ಕಲ್ಲು/iu) && "stone",
+    "tower",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const make = (
+    cast: string,
+    action: string,
+    objects: string[],
+    setting: string,
+  ): SceneVisualSpec => ({
+    cast,
+    action,
+    objects,
+    setting,
+    atmosphere: "",
+    continuity: "",
+    framing: "Medium shot",
+    ...(beat.length <= 400 ? { sourceQuote: beat } : {}),
   });
   if (rapunzel && hair && tower && prince && has(/\bclimb\w*\b|चढ़|ಏರ/iu)) {
-    return make("Rapunzel and the prince", `The prince climbs the ${hairDescription} at the ${towerDescription}`, [hairDescription], towerDescription);
+    return make(
+      "Rapunzel and the prince",
+      `The prince climbs the ${hairDescription} at the ${towerDescription}`,
+      [hairDescription],
+      towerDescription,
+    );
   }
   if (rapunzel && hair && tower && has(/\blower\w*\b|लटका|नीचे छोड़|ಇಳಿಸ/iu)) {
     const below = prince && has(/\bbelow\b|नीचे|ಕೆಳಗೆ/iu);
     const sings = has(/\bsing\w*\b|गाती|गाते|गाना|गा रही|गीत|ಹಾಡು/iu);
     const listening = below && sings && has(/\bhear\w*\b|सुन|ಕೇಳು/iu);
-    const opening = listening ? "The prince listens below the tower as " :
-      below ? "The prince is below the tower as " : "";
-    return make(below ? "Rapunzel and the prince" : "Rapunzel",
+    const opening = listening
+      ? "The prince listens below the tower as "
+      : below
+        ? "The prince is below the tower as "
+        : "";
+    return make(
+      below ? "Rapunzel and the prince" : "Rapunzel",
       `${opening}Rapunzel lowers her ${hairDescription}${sings ? " while singing" : ""}`,
-      [hairDescription], towerDescription);
+      [hairDescription],
+      towerDescription,
+    );
   }
   if (rapunzel && hair && meadow && has(/\brun\w*\b|दौड़|ಓಡು/iu)) {
-    return make("Rapunzel", `Rapunzel runs through the meadow with her ${hairDescription}${has(/\bwind\b|हवा|ಗಾಳಿ/iu) ? " flowing in the wind" : ""}`, [hairDescription], "Meadow");
+    const setting = has(/\bmeadow\b|घास|ಹುಲ್ಲುಗಾವಲು/iu) ? "meadow" : "field";
+    return make(
+      "Rapunzel",
+      `Rapunzel runs through the ${setting} with her ${hairDescription}${has(/\bwind\b|हवा|ಗಾಳಿ/iu) ? " flowing in the wind" : ""}`,
+      [hairDescription],
+      setting,
+    );
   }
-  if (rapunzel && hair && tower && window && has(/\balone\b|अकेली|ಒಬ್ಬಳೇ/iu)) {
-    return make("Rapunzel alone", `Rapunzel appears alone at the ${towerDescription} window with her ${hairDescription} clearly visible`, [hairDescription, "window"], towerDescription);
+  if (
+    rapunzel &&
+    hair &&
+    tower &&
+    window &&
+    !prince &&
+    has(
+      /\balone\b|अकेली|ಒಬ್ಬಳೇ|\b(?:at|by|through) (?:the |a )?window\b|खिड़की (?:पर|से|के पास)|खिडकी (?:पर|से|के पास)/iu,
+    )
+  ) {
+    const alone = has(/\balone\b|अकेली|ಒಬ್ಬಳೇ/iu);
+    return make(
+      alone ? "Rapunzel alone" : "Rapunzel",
+      `Rapunzel appears${alone ? " alone" : ""} at the ${towerDescription} window with her ${hairDescription} clearly visible`,
+      [hairDescription, "window"],
+      towerDescription,
+    );
   }
-  if (cinderella && prince && has(/\bglass slipper\b|काँच की जूती|कांच की जूती/iu) && has(/\b(?:puts on|wears)\b|पहन/iu)) {
-    return make("Cinderella and the prince", "Cinderella wears the glass slipper", ["glass slipper"], "");
+  if (
+    cinderella &&
+    prince &&
+    has(/\bglass slipper\b|काँच की जूती|कांच की जूती/iu) &&
+    has(/\b(?:puts on|wears)\b|पहन/iu)
+  ) {
+    return make(
+      "Cinderella and the prince",
+      "Cinderella wears the glass slipper",
+      ["glass slipper"],
+      "",
+    );
   }
-  if (has(/\b(?:grandmother|ajji)\b|दादी|ಅಜ್ಜಿ/iu) && has(/\btea\b|चाय|ಚಹಾ/iu) && has(/\bpour\w*\b|उँडेल|डाल|ಸುರಿ/iu)) {
+  if (
+    has(/\b(?:grandmother|ajji)\b|दादी|ಅಜ್ಜಿ/iu) &&
+    has(/\btea\b|चाय|ಚಹಾ/iu) &&
+    has(/\bpour\w*\b|उँडेल|डाल|ಸುರಿ/iu)
+  ) {
     const veranda = has(/\bveranda\b|बरामद|ಜಗುಲಿ/iu);
     const sari = has(/\bsari\b|साड़ी|ಸೀರೆ/iu);
-    return make(sari ? "Grandmother in a sari" : "Grandmother", "Grandmother pours tea", ["tea"], veranda ? "Veranda" : "");
+    return make(
+      sari ? "Grandmother in a sari" : "Grandmother",
+      "Grandmother pours tea",
+      ["tea"],
+      veranda ? "Veranda" : "",
+    );
   }
   return undefined;
+}
+
+// Keep the approved text in order. Prefer partitions that keep drawable evidence
+// together, while avoiding combining two independently drawable sentences.
+export function splitLocalStoryBeats(transcript: string): string[] | undefined {
+  const sentences = transcript.split(/(?<=[.!?])\s+|(?<=[।॥])\s*|(?:\r?\n)+/u);
+  const units = (
+    sentences.filter((unit) => unit.trim()).length < 4
+      ? sentences.flatMap((unit) =>
+          unit.split(/(?<=[,;])\s+|\s+(?=(?:then\b|फिर\s|इसके बाद\s|ನಂತರ\s))/iu),
+        )
+      : sentences
+  )
+    .map((unit) => unit.trim())
+    .filter(Boolean);
+  if (units.length < 4) return undefined;
+  if (units.length > 48)
+    return Array.from({ length: 4 }, (_, index) =>
+      units
+        .slice(Math.floor((index * units.length) / 4), Math.floor(((index + 1) * units.length) / 4))
+        .join(" "),
+    );
+  if (units.length === 4) return units;
+  const target = transcript.length / 4;
+  type Partition = { score: number; beats: string[] };
+  let previous = new Map<number, Partition>([[0, { score: 0, beats: [] }]]);
+  const drawable = units.map((unit) => Boolean(localVisualSpec(unit)));
+  for (let page = 1; page <= 4; page++) {
+    const next = new Map<number, Partition>();
+    for (const [from, partition] of previous) {
+      let independent = 0;
+      for (let to = from + 1; to <= units.length - (4 - page); to++) {
+        if (drawable[to - 1]) independent++;
+        const beat = units.slice(from, to).join(" ");
+        const visual = independent <= 1 && Boolean(localVisualSpec(beat));
+        const score =
+          partition.score +
+          (visual ? 6 : 0) -
+          Math.abs(beat.length - target) / target -
+          Math.max(0, independent - 1) * 5;
+        if (score > (next.get(to)?.score ?? -Infinity))
+          next.set(to, { score, beats: [...partition.beats, beat] });
+      }
+    }
+    previous = next;
+  }
+  return previous.get(units.length)?.beats;
 }
