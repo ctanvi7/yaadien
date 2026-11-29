@@ -89,3 +89,33 @@ describe("Cloudflare story illustrations", () => {
     });
   });
 });
+
+it("logs HTTP status and numeric provider codes without logging private data", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json(
+          { errors: [{ code: 10000, message: "private provider detail" }] },
+          { status: 403 },
+        ),
+      );
+    await expect(
+      runGenerateSceneImage(scene, readGeminiConfig(env), fetcher),
+    ).resolves.toMatchObject({ ok: false, code: "IMAGE_GENERATION_FAILED" });
+    expect(warn).toHaveBeenCalledWith(
+      "[yaadein:cloudflare-image]",
+      expect.objectContaining({
+        httpStatus: 403,
+        providerCodes: [10000],
+        outcome: "provider-error",
+      }),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(
+      /test-token|private provider detail|pours tea/,
+    );
+  } finally {
+    warn.mockRestore();
+  }
+});

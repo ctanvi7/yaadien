@@ -20,6 +20,10 @@ export async function runCloudflareImage(
       message: "Cloudflare illustrations are not configured on this server.",
     };
   }
+  const started = Date.now();
+  let httpStatus: number | null = null;
+  let providerCodes: number[] = [];
+  let outcome = "invalid-image";
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);
   try {
@@ -33,14 +37,23 @@ export async function runCloudflareImage(
         redirect: "error",
       },
     );
+    httpStatus = response.status;
     const payload = (await response.json().catch(() => null)) as {
       success?: boolean;
       result?: { image?: unknown };
       errors?: { code?: number }[];
     } | null;
+    if (Array.isArray(payload?.errors)) {
+      providerCodes = payload.errors
+        .flatMap((error) =>
+          typeof error?.code === "number" && Number.isSafeInteger(error.code) ? [error.code] : [],
+        )
+        .slice(0, 5);
+    }
     if (controller.signal.aborted) throw new Error("Image request timed out");
     if (response.status === 429) {
-      if (Array.isArray(payload?.errors) && payload.errors.some((error) => error?.code === 3036)) {
+      outcome = providerCodes.includes(3036) ? "daily-quota" : "rate-limited";
+      if (outcome === "daily-quota") {
         return {
           ok: false,
           code: "IMAGE_QUOTA_EXHAUSTED",
@@ -64,6 +77,7 @@ export async function runCloudflareImage(
       };
     }
     if (!response.ok || payload?.success !== true) {
+      outcome = "provider-error";
       return {
         ok: false,
         code: "IMAGE_GENERATION_FAILED",
@@ -75,7 +89,7 @@ export async function runCloudflareImage(
       typeof image !== "string" ||
       image.length > 16 * 1024 * 1024 ||
       image.length % 4 !== 0 ||
-      !/^[A-Za-z0-9+/=]+$/.test(image)
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(image)
     ) {
       return {
         ok: false,
@@ -98,8 +112,10 @@ export async function runCloudflareImage(
         message: "Cloudflare returned an unsupported illustration format.",
       };
     }
+    outcome = "success";
     return { ok: true, mimeType, imageBase64: image };
   } catch {
+    outcome = controller.signal.aborted ? "timeout" : "network-error";
     return {
       ok: false,
       code: controller.signal.aborted ? "UPSTREAM_TIMEOUT" : "IMAGE_GENERATION_FAILED",
@@ -109,5 +125,14 @@ export async function runCloudflareImage(
     };
   } finally {
     clearTimeout(timer);
+    const diagnostic = {
+      model: CLOUDFLARE_IMAGE_MODEL,
+      durationMs: Date.now() - started,
+      httpStatus,
+      providerCodes,
+      outcome,
+    };
+    if (outcome === "success") console.info("[yaadein:cloudflare-image]", diagnostic);
+    else console.warn("[yaadein:cloudflare-image]", diagnostic);
   }
 }
