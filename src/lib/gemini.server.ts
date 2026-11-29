@@ -4,7 +4,11 @@ import {
   STORYBOARD_DIRECTION,
 } from "./storyboard-planning";
 import { describeWatercolorPrompt, buildWatercolorPrompt } from "./watercolor-prompt";
-import { CLOUDFLARE_IMAGE_MODEL, runCloudflareImage } from "./cloudflare-image.server";
+import {
+  CLOUDFLARE_IMAGE_MODEL,
+  parseCloudflareImageSteps,
+  runCloudflareImage,
+} from "./cloudflare-image.server";
 import { readQuotaResponse } from "./gemini-quota";
 import { sniffRecordingMime } from "./audio-utils";
 import { prepareTranscriptReview } from "./transcript-review";
@@ -52,6 +56,7 @@ export interface GeminiRuntimeConfig {
   textTimeoutMs: number;
   transcriptionTimeoutMs: number;
   imageTimeoutMs: number;
+  cloudflareImageSteps: number;
 }
 
 export function readGeminiConfig(
@@ -80,6 +85,7 @@ export function readGeminiConfig(
     apiBase,
     transcriptionTimeoutMs: timeoutSetting(env["GEMINI_TRANSCRIPTION_TIMEOUT_MS"], 30_000),
     textTimeoutMs: timeoutSetting(env["GEMINI_TEXT_TIMEOUT_MS"], 45_000),
+    cloudflareImageSteps: parseCloudflareImageSteps(env["CLOUDFLARE_IMAGE_STEPS"]),
     imageTimeoutMs: timeoutSetting(env["GEMINI_IMAGE_TIMEOUT_MS"], 60_000),
   };
 }
@@ -777,6 +783,7 @@ export async function runGenerateSceneImage(
         cfg.imageProvider,
         cfg.imageProvider === "cloudflare" ? cfg.cloudflareAccountId : cfg.apiBase,
         cfg.imageProvider === "cloudflare" ? CLOUDFLARE_IMAGE_MODEL : cfg.imageModel,
+        cfg.imageProvider === "cloudflare" ? cfg.cloudflareImageSteps : null,
         input.storyId ?? input.storyTitle,
         input.storyTitle,
         input.visualGuide,
@@ -854,6 +861,7 @@ async function generateSceneImage(
         accountId: cfg.cloudflareAccountId,
         apiToken: cfg.cloudflareApiToken,
         timeoutMs: cfg.imageTimeoutMs,
+        steps: cfg.cloudflareImageSteps,
       },
       prompt,
       fetchImpl,

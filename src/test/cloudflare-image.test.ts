@@ -136,3 +136,21 @@ it("logs HTTP status and numeric provider codes without logging private data", a
     warn.mockRestore();
   }
 });
+
+it("allows an eight-step Schnell render without changing provider and falls back to four for invalid settings", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () => Response.json({ success: true, result: { image } }));
+  for (const [value, expected] of [
+    ["8", 8],
+    ["9", 4],
+    ["4.5", 4],
+    ["", 4],
+  ] as const) {
+    const cfg = readGeminiConfig({ ...env, CLOUDFLARE_IMAGE_STEPS: value });
+    await expect(runGenerateSceneImage(scene, cfg, fetcher)).resolves.toMatchObject({ ok: true });
+    const [url, options] = fetcher.mock.calls.at(-1)!;
+    expect(url).toContain(CLOUDFLARE_IMAGE_MODEL);
+    expect(JSON.parse(String(options?.body))).toMatchObject({ steps: expected });
+  }
+});
