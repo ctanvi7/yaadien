@@ -103,6 +103,7 @@ function hydratePersonalStory(
     return {
       id: scene.id,
       image,
+      ...(scene.placeholderImage ? { placeholderImage: scene.placeholderImage } : {}),
       caption: scene.caption,
       originalCaption: scene.originalCaption,
       startSec: scene.startSec,
@@ -113,7 +114,7 @@ function hydratePersonalStory(
     };
   });
 
-  const firstReadyImage = scenes.find((s) => s.image)?.image ?? "";
+  const firstReadyImage = scenes.find((s) => s.image)?.image ?? scenes[0]?.placeholderImage ?? "";
 
   return {
     id: record.id,
@@ -338,22 +339,46 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
     [applyDraftRecord],
   );
 
-  const persistPersonalStory = useCallback(
-    async (story: PersistedPersonalStory) => {
-      await savePersonalStory(story);
-      const records = await loadPersonalStories();
-      setHydratedPersonalRecords(records);
-    },
-    [setHydratedPersonalRecords],
-  );
+  const persistPersonalStory = useCallback(async (story: PersistedPersonalStory) => {
+    await savePersonalStory(story);
+    const storyItem = hydratePersonalStory(story, (url) => personalUrlsRef.current.push(url));
+    setPersonalStories((current) => [
+      storyItem,
+      ...current.filter((entry) => entry.id !== story.id),
+    ]);
+  }, []);
 
   const patchPersonalStoryScene = useCallback(
     async (storyId: string, sceneId: string, patch: Partial<PersistedSceneRecord>) => {
       await updatePersonalStoryScene(storyId, sceneId, patch);
-      const records = await loadPersonalStories();
-      setHydratedPersonalRecords(records);
+      const image =
+        patch.imageBlob && patch.imageStatus === "ready"
+          ? URL.createObjectURL(patch.imageBlob)
+          : undefined;
+      if (image) personalUrlsRef.current.push(image);
+      // Updating art must not replace the playing audio element's Blob URL.
+      setPersonalStories((current) =>
+        current.map((story) => {
+          if (story.id !== storyId) return story;
+          const scenes = story.scenes.map((scene) =>
+            scene.id !== sceneId
+              ? scene
+              : {
+                  ...scene,
+                  ...(image ? { image } : {}),
+                  ...(patch.imageStatus ? { imageStatus: patch.imageStatus } : {}),
+                  ...(patch.imageError !== undefined ? { imageError: patch.imageError } : {}),
+                },
+          );
+          return {
+            ...story,
+            scenes,
+            coverImage: scenes.find((scene) => scene.image)?.image ?? story.coverImage,
+          };
+        }),
+      );
     },
-    [setHydratedPersonalRecords],
+    [],
   );
 
   const getStoryById = useCallback((id: string) => stories.find((s) => s.id === id), [stories]);

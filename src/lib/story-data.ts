@@ -3,6 +3,7 @@ import type { SceneImageStatus } from "./media-db";
 export interface StoryScene {
   id: string;
   image: string;
+  placeholderImage?: string;
   caption: string;
   originalCaption: string;
   startSec: number;
@@ -60,14 +61,7 @@ export interface FamilyCollection {
   storyIds: string[];
 }
 
-export const LANGUAGES = [
-  "Auto Detect",
-  "Kannada",
-  "Hindi",
-  "Tamil",
-  "Telugu",
-  "English",
-] as const;
+export const LANGUAGES = ["Auto Detect", "Kannada", "Hindi", "Tamil", "Telugu", "English"] as const;
 
 export const INITIAL_STORIES: StoryItem[] = [
   {
@@ -149,7 +143,8 @@ export const INITIAL_STORIES: StoryItem[] = [
       {
         id: "dm-2",
         image: "/illustrations/scene-lantern-evening.png",
-        caption: "The scent of jasmine, sesame oil, and warm jaggery sweets filled the whole house.",
+        caption:
+          "The scent of jasmine, sesame oil, and warm jaggery sweets filled the whole house.",
         originalCaption: "ಮಲ್ಲಿಗೆ, ಎಳ್ಳೆಣ್ಣೆ ಮತ್ತು ಬೆಲ್ಲದ ಸಿಹಿಯ ಪರಿಮಳ ಮನೆ ತುಂಬಾ ಹರಡುತ್ತಿತ್ತು.",
         startSec: 24,
         endSec: 48,
@@ -172,7 +167,8 @@ export const INITIAL_STORIES: StoryItem[] = [
     era: "Summer Holidays, 1965",
     durationSec: 78,
     coverImage: "/illustrations/steam-train.png",
-    summary: "A rattling steam locomotive winding through misty green hills toward grandmother's village.",
+    summary:
+      "A rattling steam locomotive winding through misty green hills toward grandmother's village.",
     tags: ["Travel", "Childhood", "Adventure"],
     collectionId: "funny-moments",
     isFavorite: false,
@@ -182,7 +178,8 @@ export const INITIAL_STORIES: StoryItem[] = [
       {
         id: "gt-1",
         image: "/illustrations/steam-train.png",
-        caption: "The steam engine whistled twice as we rolled past emerald valleys and stone bridges.",
+        caption:
+          "The steam engine whistled twice as we rolled past emerald valleys and stone bridges.",
         originalCaption: "हरी वादियों और पत्थरों के पुल से गुजरते हुए भाप के इंजन ने दो बार सीटी बजाई।",
         startSec: 0,
         endSec: 26,
