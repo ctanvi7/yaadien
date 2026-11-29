@@ -1,0 +1,166 @@
+import type { ScenePlanPayload } from "./gemini-types";
+
+const string = { type: "string" };
+const array = (items: object, maxItems: number) => ({ type: "array", items, maxItems });
+const record = (properties: Record<string, object>) => ({
+  type: "object",
+  properties,
+  required: Object.keys(properties),
+});
+
+export const storyboardResponseSchema = record({
+  title: string,
+  era: string,
+  tags: array(string, 5),
+  visualGuide: string,
+  characters: array(record({ id: string, description: string, sourceQuote: string }), 12),
+  scenes: {
+    ...array(
+      record({
+        id: string,
+        caption: string,
+        originalCaption: string,
+        startSec: { type: "number" },
+        endSec: { type: "number" },
+        imagePrompt: string,
+        visualSpec: record({
+          cast: string,
+          action: string,
+          objects: array(string, 3),
+          setting: string,
+          atmosphere: string,
+          continuity: string,
+          framing: string,
+          characterCount: { type: ["integer", "null"] },
+          visibleCharacterIds: array(string, 12),
+          sourceQuote: string,
+          objectQuotes: array(string, 3),
+        }),
+      }),
+      4,
+    ),
+    minItems: 4,
+  },
+});
+
+export const STORYBOARD_DIRECTION = [
+  "You are an expert children's storybook storyboard artist and visual director. Plan exactly four chronological drawable pages.",
+  "The approved transcript is the sole authority on people, relationships, ages, clothes, locations, objects and events. Narration language never determines culture, clothing, or ethnicity. Keep visual facts neutral where the transcript is silent.",
+  "Storyboard what is physically visible. Give each page one clear verb and a shot framing, 1–3 essential visible objects when supported (otherwise an empty list), and only the cast present in this moment. Skip vague emotional summaries. Keep watercolor style out of all fields.",
+  "Build characters once with stable IDs, concise identity and appearance (max 140 chars), and a verbatim sourceQuote from the approved transcript. Use only the visible IDs on each page; use null for unknown characterCount. The visualGuide is a short factual continuity summary.",
+  "Each visualSpec must include a literal sourceQuote grounding its action and one verbatim objectQuotes entry per object, in order. Keep culturally specific terms when explicitly named. cast <=300 chars, action <=280, objects <=70 each, setting/continuity <=180, atmosphere/framing <=140.",
+  "imagePrompt is a concise English visual description (max 1200 chars) containing the same action and exact essential object names as visualSpec. caption is an English subtitle; originalCaption uses the spoken language. Use empty strings for unstated setting or atmosphere. Times cover the full audio; timing windows only help position scenes.",
+  "Examples of evidence → visible scene (illustrative only; never copy these facts into another story):",
+  'Hindi fairy tale: "यूरोप के एक महल के बाहर परी ने सिंड्रेला को नीला गाउन दिया।" → The fairy hands Cinderella a blue gown outside a European palace. Cast: fairy and Cinderella, count 2; object: blue gown; medium shot of the handoff. Europe is explicit here.',
+  'Kannada memory: "ಕರ್ನಾಟಕದಲ್ಲಿ ಮಳೆ ಬೀಳುವಾಗ ಅಜ್ಜಿ ಸೀರೆಯಲ್ಲಿ ಜಗುಲಿಯ ಮೇಲೆ ಚಹಾ ಸುರಿಸಿದರು." → Grandmother in a sari pours tea on a veranda in Karnataka, rain beyond it. Cast: grandmother only; object: tea; frame her hands and the veranda.',
+  'English/Hindi: "Two children ने rainwater में paper boats छोड़ीं।" → Two children release paper boats into rainwater. Cast: exactly two children; objects: paper boats, rainwater; low shot with both hands and the boats in frame. Leave ages, outfits, and geography unspecified.',
+].join("\n");
+
+const normalize = (value: string) =>
+  value.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase();
+const statedCounts: Record<string, number> = {
+  no: 0,
+  zero: 0,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+};
+
+// High-signal motifs from the examples. This is a narrow check, not a translation engine.
+const exampleMotifs = [
+  { depiction: /\b(?:saris?|sarees?)\b/i, evidence: /\b(?:saris?|sarees?)\b|साड़ी|साडी|ಸೀರೆ/iu },
+  { depiction: /\bpumpkins?\b/i, evidence: /\bpumpkins?\b|कद्दू|ಕುಂಬಳಕಾಯಿ/iu },
+  {
+    depiction: /\bpaper boats?\b/i,
+    evidence: /\bpaper boats?\b|काग[ज़ज].{0,12}नाव|ಕಾಗದದ.{0,12}ದೋಣಿ/iu,
+  },
+];
+
+function hasUnsupportedMotif(description: string, source: string) {
+  return exampleMotifs.some(
+    ({ depiction, evidence }) => depiction.test(description) && !evidence.test(source),
+  );
+}
+
+export function checkStoryboard(
+  plan: ScenePlanPayload,
+  transcript: string,
+): ScenePlanPayload | null {
+  const source = normalize(transcript);
+  const grounded = (quote: string | undefined) =>
+    Boolean(quote?.trim() && source.includes(normalize(quote)));
+  if (!plan.characters || plan.characters.some((character) => !grounded(character.sourceQuote)))
+    return null;
+  if (plan.characters.some((character) => hasUnsupportedMotif(character.description, source)))
+    return null;
+  const cast = new Map(plan.characters.map((character) => [character.id, character.description]));
+  if (cast.size !== plan.characters.length) return null;
+
+  const scenes = [];
+  for (const scene of plan.scenes) {
+    const spec = scene.visualSpec;
+    if (!spec || !grounded(spec.sourceQuote) || !spec.action.trim() || !spec.framing?.trim())
+      return null;
+    const ids = spec.visibleCharacterIds;
+    if (!ids || new Set(ids).size !== ids.length || ids.some((id) => !cast.has(id))) return null;
+    if (
+      spec.characterCount === undefined ||
+      (spec.characterCount !== null && spec.characterCount !== ids.length)
+    )
+      return null;
+    const count =
+      /\b(exactly\s+)?(no|zero|one|two|three|four|five|six|\d+)\s+(people|characters|children|women|men|girls|boys|adults)\b/i.exec(
+        spec.cast,
+      );
+    const castCount = count?.[2]?.toLowerCase();
+    if (
+      castCount &&
+      spec.characterCount !== null &&
+      (statedCounts[castCount] ?? Number(castCount)) !== spec.characterCount
+    )
+      return null;
+    if (
+      !spec.objectQuotes ||
+      spec.objects.length > 3 ||
+      spec.objects.length !== spec.objectQuotes.length
+    )
+      return null;
+    if (spec.objectQuotes.some((quote) => !grounded(quote))) return null;
+    if (
+      hasUnsupportedMotif(
+        [
+          spec.cast,
+          spec.action,
+          spec.setting,
+          spec.continuity,
+          spec.framing,
+          scene.imagePrompt,
+        ].join(" "),
+        source,
+      )
+    )
+      return null;
+    if (
+      spec.objects.some((object, index) =>
+        hasUnsupportedMotif(object, spec.objectQuotes?.[index] ?? ""),
+      )
+    )
+      return null;
+    if (spec.objects.some((object) => !normalize(scene.imagePrompt).includes(normalize(object))))
+      return null;
+    scenes.push({
+      ...scene,
+      visualSpec: {
+        ...spec,
+        castGuide: ids
+          .map((id) => cast.get(id))
+          .join("; ")
+          .slice(0, 600),
+      },
+    });
+  }
+  return { ...plan, scenes };
+}
