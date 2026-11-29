@@ -76,7 +76,7 @@ it.each(stories)(
       ...scene,
       visualSpec: { ...scene.visualSpec, ...spec },
     });
-    expect(prompt.split("\n")[0]).toContain(spec.action);
+    expect(prompt).toContain(`Primary action: ${spec.action}`);
     for (const object of spec.objects) expect(prompt).toContain(object);
     expect(prompt).toContain(spec.cast);
     expect(prompt).toContain(spec.setting);

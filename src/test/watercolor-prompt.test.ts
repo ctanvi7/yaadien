@@ -36,9 +36,9 @@ it("sends the paper-boat action and objects before continuity and art direction 
   await expect(runGenerateSceneImage(scene, cfg, fetcher)).resolves.toMatchObject({ ok: true });
   const prompt: string = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).prompt;
   expect(prompt.split("\n").slice(0, 3)).toEqual([
+    "On-screen cast only: Exactly two children in blue and yellow raincoats",
     "Primary action: Two children launch folded paper boats in rainwater",
     "Show prominently: paper boats, rainwater.",
-    "On-screen cast only: Exactly two children in blue and yellow raincoats",
   ]);
   expect(prompt).toContain(scene.visualGuide);
   expect(prompt).toContain("Dreamy watercolor, hand-painted on textured ivory paper");
@@ -176,4 +176,13 @@ it("treats Hindi as spoken language and preserves a fairy tale setting through p
       .properties.scenes.minItems,
   ).toBe(4);
   expect(sent).not.toContain("Indian watercolor storybook plan");
+});
+
+it("shares the same paper and pigment art direction across every page", () => {
+  const presets = Array.from({ length: 4 }, (_, sceneIndex) =>
+    buildWatercolorPrompt({ sceneIndex, scenePrompt: "Rapunzel looks out a window", visualGuide: "" })
+      .split("\n").find((line) => line.includes("Style:"))?.split("Style: ")[1],
+  );
+  expect(new Set(presets).size).toBe(1);
+  expect(presets[0]).toContain("cold-pressed grain");
 });

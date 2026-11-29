@@ -139,12 +139,12 @@ it("builds a story-supported Rapunzel character bible and puts uncovered golden 
     visualGuide: "",
     visualSpec: spec,
   });
-  expect(prompt.split("\n")[0]).toContain("prince climbs");
+  expect(prompt).toContain("Primary action: The prince climbs");
   expect(prompt).toContain("No headscarf, hijab, veil");
   expect(prompt).toContain("Shot type: Medium shot");
   expect(prompt).toContain("main characters prominent");
-  expect(prompt).toMatch(/luminous washes, rich but soft pigments/i);
-  expect(prompt).toContain("Avoid flat lighting, muddy color");
+  expect(prompt).toMatch(/transparent pigment washes on cold-pressed grain/i);
+  expect(prompt).toContain("Avoid harsh outlines, muddy colors");
   expect(prompt.length).toBeLessThanOrEqual(2048);
 
   const person = plan.characters?.[0];

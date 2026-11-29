@@ -29,7 +29,11 @@ import {
   recordIllustrationDiagnostics,
   recordPlanningDiagnostic,
 } from "./illustration-diagnostics";
-import { finishApprovedStorybook, illustrateStorybook } from "./storybook-pipeline";
+import {
+  finishApprovedStorybook,
+  illustrateStorybook,
+  withStoryPreparation,
+} from "./storybook-pipeline";
 import { INITIAL_STORIES, type StoryItem, type StoryScene } from "./story-data";
 
 export interface RecordedDraft {
@@ -142,6 +146,7 @@ function hydratePersonalStory(
     isSample: false,
     audioUrl,
     audioMimeType: record.audioMimeType,
+    ...(record.captionSegments ? { captionSegments: record.captionSegments } : {}),
     verbatimTranscript: record.verbatimTranscript,
     approvedTranscript: record.approvedTranscript,
     facts: record.facts,
@@ -390,78 +395,79 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
   const getStoryById = useCallback((id: string) => stories.find((s) => s.id === id), [stories]);
 
   const startPlanning = useCallback(
-    async (id: string) => {
-      let status: Awaited<ReturnType<typeof getAiStatusFn>> | undefined;
-      const saved = await finishApprovedStorybook(id, {
-        claim: claimStoryPlanning,
-        complete: completeStoryPlanning,
-        plan: async (story) => {
-          status = await getAiStatusFn();
-          if (!status.configured)
-            return {
-              ok: false,
-              code: "AI_NOT_CONFIGURED",
-              planningFailure: "not-configured",
-              message: "Scene planning is not configured.",
-            };
-          return generateStoryScenesFn({
-            data: {
-              approvedTranscript: story.approvedTranscript,
-              verbatimTranscript: story.verbatimTranscript,
-              summary: story.summary,
-              facts: story.facts,
-              segments: story.planningSegments ?? [],
-              durationSec: story.durationSec,
-              detectedLanguage: story.language,
-              storyteller: story.storyteller,
-            },
-          });
-        },
-        onPlanning: (report) => {
-          if (status?.illustrationDebug) recordPlanningDiagnostic(id, report);
-        },
-      });
-      if (!saved) return;
-      setPersonalStories((current) =>
-        current.map((item) =>
-          item.id !== id
-            ? item
-            : {
-                ...item,
-                visualGuide: saved.visualGuide,
-                scenes: item.scenes.map((scene) => ({
-                  ...scene,
-                  imagePrompt:
-                    saved.scenes.find((entry) => entry.id === scene.id)?.imagePrompt ??
-                    scene.imagePrompt ??
-                    "",
-                })),
+    (id: string) =>
+      withStoryPreparation(id, async () => {
+        let status: Awaited<ReturnType<typeof getAiStatusFn>> | undefined;
+        const saved = await finishApprovedStorybook(id, {
+          claim: claimStoryPlanning,
+          complete: completeStoryPlanning,
+          plan: async (story) => {
+            status = await getAiStatusFn();
+            if (!status.configured)
+              return {
+                ok: false,
+                code: "AI_NOT_CONFIGURED",
+                planningFailure: "not-configured",
+                message: "Scene planning is not configured.",
+              };
+            return generateStoryScenesFn({
+              data: {
+                approvedTranscript: story.approvedTranscript,
+                verbatimTranscript: story.verbatimTranscript,
+                summary: story.summary,
+                facts: story.facts,
+                segments: story.planningSegments ?? [],
+                durationSec: story.durationSec,
+                detectedLanguage: story.language,
+                storyteller: story.storyteller,
               },
-        ),
-      );
-      if (!status?.imageConfigured) return;
-      await illustrateStorybook(
-        saved,
-        async (scene, sceneIndex) => {
-          const result = await generateSceneImageFn({
-            data: {
-              storyId: id,
-              storyTitle: saved.title,
-              visualGuide: saved.visualGuide,
-              scenePrompt: scene.imagePrompt,
-              sceneCaption: scene.caption,
-              visualSpec: scene.visualSpec,
-              groundedVisuals: saved.groundedVisuals,
-              sceneIndex,
-            },
-          });
-          recordIllustrationDiagnostics(id, result.diagnostics);
-          return result;
-        },
-        (sceneId, patch) => patchPersonalStoryScene(id, sceneId, patch, true),
-        async (sceneId) => Boolean(await claimAutomaticStoryImage(id, sceneId)),
-      );
-    },
+            });
+          },
+          onPlanning: (report) => {
+            if (status?.illustrationDebug) recordPlanningDiagnostic(id, report);
+          },
+        });
+        if (!saved) return;
+        setPersonalStories((current) =>
+          current.map((item) =>
+            item.id !== id
+              ? item
+              : {
+                  ...item,
+                  visualGuide: saved.visualGuide,
+                  scenes: item.scenes.map((scene) => ({
+                    ...scene,
+                    imagePrompt:
+                      saved.scenes.find((entry) => entry.id === scene.id)?.imagePrompt ??
+                      scene.imagePrompt ??
+                      "",
+                  })),
+                },
+          ),
+        );
+        if (!status?.imageConfigured) return;
+        await illustrateStorybook(
+          saved,
+          async (scene, sceneIndex) => {
+            const result = await generateSceneImageFn({
+              data: {
+                storyId: id,
+                storyTitle: saved.title,
+                visualGuide: saved.visualGuide,
+                scenePrompt: scene.imagePrompt,
+                sceneCaption: scene.caption.slice(0, 600),
+                visualSpec: scene.visualSpec,
+                groundedVisuals: saved.groundedVisuals,
+                sceneIndex,
+              },
+            });
+            recordIllustrationDiagnostics(id, result.diagnostics);
+            return result;
+          },
+          (sceneId, patch) => patchPersonalStoryScene(id, sceneId, patch, true),
+          async (sceneId) => Boolean(await claimAutomaticStoryImage(id, sceneId)),
+        );
+      }),
     [patchPersonalStoryScene],
   );
 

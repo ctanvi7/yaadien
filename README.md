@@ -39,8 +39,12 @@ compatibility. The server logs the operation, model, attempt, latency, HTTP
 status, and a sanitized outcome code. Explicit HTTP 429 and 503 rejections can
 be retried within the deadline. Image timeouts and disconnected responses
 require an explicit single-scene retry because their provider outcome is unknown.
-Approved stories open with original audio, captions and watercolor placeholders
-before planning finishes. The open tab upgrades the saved illustration plan when
+Approved stories are saved before the painting screen opens. The player opens
+automatically after all four images are saved. After 20 seconds, or as soon as a
+provider failure prevents completion, you can open with available art and
+watercolor placeholders. Personal captions follow the recording by default,
+using matching transcript segments or estimated scene timing. Full captions are
+available in the player. The open tab upgrades the saved illustration plan when
 Gemini responds. A reload can start work that was still queued. If it interrupts
 a request already sent, the saved story remains playable and the app avoids
 automatically sending the request again.
@@ -184,7 +188,7 @@ visual quality, latency, and usage need an account-authorized live run.
 
 ### Optional automatic illustration review
 
-The player opens before art generation and guides the storyteller with
+The painting screen lets the storyteller open the player early with
 watercolor placeholders. Advanced illustration editing remains available
 from the player. The automatic batch stops starting new pages after two minutes.
 

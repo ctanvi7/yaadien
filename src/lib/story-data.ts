@@ -1,3 +1,4 @@
+import type { TranscriptSegment } from "./gemini-types";
 import type { SceneImageStatus } from "./media-db";
 
 export interface StoryScene {
@@ -14,6 +15,7 @@ export interface StoryScene {
 }
 
 export interface StoryItem {
+  captionSegments?: TranscriptSegment[];
   id: string;
   title: string;
   storyteller: string;

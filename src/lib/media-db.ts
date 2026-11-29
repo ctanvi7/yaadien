@@ -64,7 +64,8 @@ export interface PersistedPersonalStory {
   facts: string[];
   visualGuide: string;
   groundedVisuals?: boolean;
-  planning?: "pending" | "started" | "finished";
+  planning?: "pending" | "started" | "finished" | "failed";
+  captionSegments?: TranscriptSegment[];
   planningSegments?: TranscriptSegment[] | undefined;
   scenes: PersistedSceneRecord[];
 }
@@ -258,10 +259,11 @@ export function claimStoryPlanning(id: string) {
 export function completeStoryPlanning(
   id: string,
   apply: (story: PersistedPersonalStory) => PersistedPersonalStory,
+  failed: boolean,
 ) {
   return patchSavedStory(id, (story) =>
     story.planning === "started"
-      ? { ...apply(story), planning: "finished", planningSegments: undefined }
+      ? { ...apply(story), planning: failed ? "failed" : "finished", planningSegments: undefined }
       : null,
   );
 }

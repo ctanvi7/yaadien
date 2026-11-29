@@ -23,6 +23,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { StorybookPreparation } from "@/components/StorybookPreparation";
 import { StorybookShell } from "@/components/StorybookChrome";
 import { speakGentleLine, stopSpeaking } from "@/lib/audio-engine";
 import {
@@ -66,7 +67,8 @@ type Stage =
   | "error";
 
 export const Route = createFileRoute("/processing")({
-  validateSearch: (search: Record<string, unknown>): { submit?: string; story?: string } => ({
+  validateSearch: (search: Record<string, unknown>): { submit?: string; story?: string; prepare?: string } => ({
+    ...(search["prepare"] === "1" ? { prepare: "1" } : {}),
     ...(search["submit"] === "1" ? { submit: "1" } : {}),
     ...(typeof search["story"] === "string" && /^memory-[a-zA-Z0-9-]+$/.test(search["story"])
       ? { story: search["story"] }
@@ -92,6 +94,11 @@ export const Route = createFileRoute("/processing")({
 });
 
 function ProcessingScreen() {
+  const { story, prepare } = Route.useSearch();
+  return story && prepare ? <StorybookPreparation storyId={story} /> : <ProcessingWorkflow />;
+}
+
+function ProcessingWorkflow() {
   const navigate = useNavigate();
   const { submit, story: recoveryId } = Route.useSearch();
   const {
@@ -376,7 +383,7 @@ function ProcessingScreen() {
     const storyId = `memory-${draft.recordedAt.replace(/[^a-zA-Z0-9-]/g, "")}`;
     const open = async (id: string) => {
       await saveDraft(null).catch(() => {});
-      await navigate({ to: "/stories/$storyId/play", params: { storyId: id }, replace: true });
+      await navigate({ to: "/processing", search: { story: id, prepare: "1" }, replace: true });
     };
     try {
       if (await loadPersonalStoryById(storyId)) {
@@ -424,8 +431,8 @@ function ProcessingScreen() {
           storyId: createdStory.id,
           storyTitle: createdStory.title,
           visualGuide: latest.visualGuide,
-          scenePrompt: savedScene.imagePrompt || savedScene.caption,
-          sceneCaption: savedScene.caption,
+          scenePrompt: savedScene.imagePrompt || savedScene.caption.slice(0, 1200),
+          sceneCaption: savedScene.caption.slice(0, 600),
           visualSpec: savedScene.visualSpec,
           groundedVisuals: latest.groundedVisuals,
           imageCorrection: correctedDescription ?? savedScene.imageCorrection,
