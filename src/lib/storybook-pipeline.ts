@@ -162,10 +162,13 @@ export async function illustrateStorybook(
 ) {
   if (isIllustratingStory(story.id)) return;
   activeIllustrations.add(story.id);
+  const deadline = Date.now() + 120_000;
   try {
     for (const [index, scene] of story.scenes.entries()) {
+      if (Date.now() >= deadline) break;
       if (scene.imageStatus === "ready" || !scene.imagePrompt) continue;
       try {
+        await saveScene(scene.id, { imageStatus: "generating" });
         const result = await generate(scene, index);
         if (result.ok) {
           await saveScene(scene.id, {
@@ -187,7 +190,8 @@ export async function illustrateStorybook(
         )
           break;
       } catch {
-        // Leave the persisted placeholder in place if generation or saving fails.
+        await saveScene(scene.id, { imageStatus: "failed" }).catch(() => {});
+        // The saved placeholder remains playable.
         break;
       }
     }

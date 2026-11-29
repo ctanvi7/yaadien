@@ -1,0 +1,182 @@
+import { expect, it, vi } from "vitest";
+import { readGeminiConfig, runGenerateSceneImage } from "@/lib/gemini.server";
+import { buildWatercolorPrompt } from "@/lib/watercolor-prompt";
+import { illustrateStorybook, openApprovedStorybook } from "@/lib/storybook-pipeline";
+
+const env = {
+  IMAGE_PROVIDER: "cloudflare",
+  CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+  CLOUDFLARE_API_TOKEN: "test-token",
+  GEMINI_API_KEY: "test-key",
+};
+const stories = [
+  {
+    cast: "Cinderella and the prince",
+    action: "The prince gives Cinderella her glass slipper",
+    objects: ["glass slipper"],
+    setting: "",
+  },
+  {
+    cast: "Two children",
+    action: "Two children release paper boats",
+    objects: ["paper boats", "rainwater"],
+    setting: "A flooded lane during the monsoon",
+  },
+  {
+    cast: "A woman",
+    action: "A woman arranges diyas",
+    objects: ["diyas"],
+    setting: "A courtyard at Deepavali",
+  },
+  {
+    cast: "Ajji",
+    action: "Ajji pours tea",
+    objects: ["steel cup", "tea"],
+    setting: "A veranda in Karnataka",
+  },
+];
+const scene = {
+  storyTitle: "A story",
+  sceneIndex: 0,
+  scenePrompt: "",
+  visualGuide: "",
+  groundedVisuals: true,
+  visualSpec: { ...stories[0]!, atmosphere: "", continuity: "", framing: "Medium shot" },
+};
+const original = "/9j/AQIDBAUGBwgJ";
+const better = "/9j/AAIDBAUGBwgJ";
+const painted = (image: string) => Response.json({ success: true, result: { image } });
+const review = (passed: boolean) =>
+  Response.json({
+    candidates: [
+      {
+        content: {
+          parts: [
+            {
+              text: JSON.stringify({
+                characters: true,
+                action: true,
+                objects: passed,
+                setting: true,
+                composition: true,
+                clearFailure: !passed,
+                reason: passed ? "Object visible" : "Object absent",
+              }),
+            },
+          ],
+        },
+      },
+    ],
+  });
+
+it.each(stories)(
+  "keeps the approved action, cast, and props visible in the prompt: $action",
+  (spec) => {
+    const prompt = buildWatercolorPrompt({
+      ...scene,
+      visualSpec: { ...scene.visualSpec, ...spec },
+    });
+    expect(prompt.split("\n")[0]).toContain(spec.action);
+    for (const object of spec.objects) expect(prompt).toContain(object);
+    expect(prompt).toContain(spec.cast);
+    expect(prompt).toContain(spec.setting);
+    expect(prompt).toContain("Dreamy watercolor");
+  },
+);
+
+it("checks the actual generated images and repairs a clearly wrong illustration only once", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(painted(original))
+    .mockResolvedValueOnce(review(false))
+    .mockResolvedValueOnce(painted(better))
+    .mockResolvedValueOnce(review(true));
+  const cfg = readGeminiConfig({ ...env, ILLUSTRATION_QUALITY_CHECK: "true" });
+  await expect(runGenerateSceneImage(scene, cfg, fetcher)).resolves.toMatchObject({
+    imageBase64: better,
+  });
+  expect(fetcher).toHaveBeenCalledTimes(4);
+  const calls = fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+  expect(calls[1].contents[0].parts[1].inlineData.data).toBe(original);
+  expect(calls[3].contents[0].parts[1].inlineData.data).toBe(better);
+  expect(calls[2].prompt).toMatch(/glass slipper/);
+});
+
+it("preserves the first image when the reviewer is disabled, fails, or cannot distinguish the second", async () => {
+  for (const mode of ["disabled", "error", "tie"]) {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(painted(original));
+    if (mode === "error") fetcher.mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    if (mode === "tie")
+      fetcher
+        .mockResolvedValueOnce(review(false))
+        .mockResolvedValueOnce(painted(better))
+        .mockResolvedValueOnce(review(false));
+    const cfg = readGeminiConfig({
+      ...env,
+      ILLUSTRATION_QUALITY_CHECK: String(mode !== "disabled"),
+    });
+    await expect(runGenerateSceneImage(scene, cfg, fetcher)).resolves.toMatchObject({
+      imageBase64: original,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(mode === "disabled" ? 1 : mode === "error" ? 2 : 4);
+  }
+});
+
+it("stops the saved story's batch on quota exhaustion and preserves its audio and captions", async () => {
+  const audio = new Blob(["original voice"], { type: "audio/webm" });
+  const story = await openApprovedStorybook(
+    {
+      audioBlob: audio,
+      mimeType: audio.type,
+      durationSec: 12,
+      detectedLanguage: "Kannada",
+      approvedTranscript: "ಅಜ್ಜಿ ಚಹಾ ಸುರಿಸಿದರು. Ajji poured tea in the courtyard.",
+    },
+    "memory-quota",
+    { save: async () => {}, open: async () => {} },
+  );
+  const caption = story.scenes[0]?.caption;
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ errors: [{ code: 3036 }] }, { status: 429 }));
+  const cfg = readGeminiConfig({ ...env, ILLUSTRATION_QUALITY_CHECK: "true" });
+  await illustrateStorybook(
+    story,
+    () => runGenerateSceneImage(scene, cfg, fetcher),
+    async (id, patch) => {
+      Object.assign(
+        story.scenes.find((item) => item.id === id)!,
+        patch,
+      );
+    },
+  );
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(story.audioBlob).toBe(audio);
+  expect(story.scenes[0]).toMatchObject({ caption, imageStatus: "failed" });
+  expect(story.scenes.every((item) => item.placeholderImage)).toBe(true);
+});
+
+it("keeps the original if a repair exhausts quota and makes no more provider calls", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(painted(original))
+    .mockResolvedValueOnce(review(false))
+    .mockResolvedValueOnce(Response.json({ errors: [{ code: 3036 }] }, { status: 429 }));
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    const cfg = readGeminiConfig({
+      ...env,
+      CLOUDFLARE_ACCOUNT_ID: "b".repeat(32),
+      ILLUSTRATION_QUALITY_CHECK: "true",
+    });
+    await expect(
+      runGenerateSceneImage({ ...scene, storyId: "memory-repair-quota" }, cfg),
+    ).resolves.toMatchObject({ imageBase64: original });
+    await expect(
+      runGenerateSceneImage({ ...scene, storyId: "memory-repair-quota", sceneIndex: 1 }, cfg),
+    ).resolves.toMatchObject({ code: "IMAGE_QUOTA_EXHAUSTED" });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
