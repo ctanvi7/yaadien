@@ -176,3 +176,19 @@ quota. Published rates are 4.80 neurons per 512×512 tile plus 9.60 per step for
 Schnell, and 1,363.64 for the first output megapixel plus 181.82 per input
 megapixel for Klein 9B. These rates are estimates for the comparison, and actual
 visual quality, latency, and usage need an account-authorized live run.
+
+### Optional automatic illustration review
+
+The player opens before art generation and guides the storyteller with
+watercolor placeholders. Advanced illustration editing remains available
+from the player. The automatic batch stops starting new pages after two minutes.
+
+Set `ILLUSTRATION_QUALITY_CHECK=true` on the server to try Gemini review of
+generated Cloudflare images against their approved scene fields. It is off by
+default and uses the existing Gemini key and `GEMINI_VISION_MODEL`
+(default `gemini-2.5-flash`). This sends generated art and a scene description
+to Gemini, without sending audio or the full transcript. Each grounded page
+gets at most one repair and two four-second reviews, with up to ten seconds
+for repair. A missing review, unclear result, provider error, or exhausted
+quota keeps the original image. This uses the configured accounts' existing
+quotas and does not change their billing settings.

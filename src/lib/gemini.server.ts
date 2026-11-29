@@ -1,4 +1,9 @@
 import {
+  improveIllustration,
+  illustrationReviewResponseSchema,
+  illustrationReviewSchema,
+} from "./illustration-quality.server";
+import {
   checkStoryboard,
   storyboardResponseSchema,
   STORYBOARD_DIRECTION,
@@ -34,7 +39,12 @@ const DEFAULT_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 const MODEL_CHECK_TIMEOUT_MS = 5_000;
 const MODEL_CACHE_MS = 10 * 60_000;
 const modelChecks = new Map<string, number>();
-type Operation = "transcription" | "memory correction" | "scene planning" | "image generation";
+type Operation =
+  | "transcription"
+  | "memory correction"
+  | "scene planning"
+  | "image generation"
+  | "illustration review";
 
 function timeoutSetting(value: string | undefined, fallback: number): number {
   const ms = Number(value);
@@ -57,6 +67,7 @@ export interface GeminiRuntimeConfig {
   transcriptionTimeoutMs: number;
   imageTimeoutMs: number;
   cloudflareImageSteps: number;
+  imageReviewModel: string | undefined;
 }
 
 export function readGeminiConfig(
@@ -85,6 +96,10 @@ export function readGeminiConfig(
     apiBase,
     transcriptionTimeoutMs: timeoutSetting(env["GEMINI_TRANSCRIPTION_TIMEOUT_MS"], 30_000),
     textTimeoutMs: timeoutSetting(env["GEMINI_TEXT_TIMEOUT_MS"], 45_000),
+    imageReviewModel:
+      env["ILLUSTRATION_QUALITY_CHECK"] === "true"
+        ? env["GEMINI_VISION_MODEL"]?.trim() || DEFAULT_TEXT_MODEL
+        : undefined,
     cloudflareImageSteps: parseCloudflareImageSteps(env["CLOUDFLARE_IMAGE_STEPS"]),
     imageTimeoutMs: timeoutSetting(env["GEMINI_IMAGE_TIMEOUT_MS"], 60_000),
   };
@@ -820,17 +835,23 @@ export async function runGenerateSceneImage(
     };
   }
   storyImageRequests.add(storyKey);
-  const pending = generateSceneImage(input, cfg, fetchImpl)
+  const rememberCooldown = (result: SceneImageResult) => {
+    if (
+      !result.ok &&
+      (result.code === "IMAGE_QUOTA_EXHAUSTED" || result.code === "IMAGE_RATE_LIMITED")
+    ) {
+      imageCooldowns.set(modelKey, {
+        until: Date.now() + (result.retryAfterMs ?? 60_000),
+        result,
+      });
+    }
+  };
+  const pending = generateSceneImage(input, cfg, fetchImpl, {
+    canRepair: () => (imageCooldowns.get(modelKey)?.until ?? 0) <= Date.now(),
+    onRepairFailure: rememberCooldown,
+  })
     .then((result) => {
-      if (
-        !result.ok &&
-        (result.code === "IMAGE_QUOTA_EXHAUSTED" || result.code === "IMAGE_RATE_LIMITED")
-      ) {
-        imageCooldowns.set(modelKey, {
-          until: Date.now() + (result.retryAfterMs ?? 60_000),
-          result,
-        });
-      }
+      rememberCooldown(result);
       return result;
     })
     .finally(() => {
@@ -845,6 +866,7 @@ async function generateSceneImage(
   input: SceneImageInput,
   cfg: GeminiRuntimeConfig,
   fetchImpl: typeof fetch,
+  quota?: { canRepair: () => boolean; onRepairFailure: (result: AiErrorResult) => void },
 ): Promise<SceneImageResult> {
   const prompt = buildWatercolorPrompt(input);
   if (process.env["NODE_ENV"] === "development") {
@@ -856,16 +878,85 @@ async function generateSceneImage(
     });
   }
   if (cfg.imageProvider === "cloudflare") {
-    return runCloudflareImage(
-      {
-        accountId: cfg.cloudflareAccountId,
-        apiToken: cfg.cloudflareApiToken,
-        timeoutMs: cfg.imageTimeoutMs,
-        steps: cfg.cloudflareImageSteps,
+    const paint = (description: string, timeoutMs: number) =>
+      runCloudflareImage(
+        {
+          accountId: cfg.cloudflareAccountId,
+          apiToken: cfg.cloudflareApiToken,
+          timeoutMs,
+          steps: cfg.cloudflareImageSteps,
+        },
+        description,
+        fetchImpl,
+      );
+    const original = await paint(prompt, Math.min(cfg.imageTimeoutMs, 60_000));
+    const model = cfg.imageReviewModel;
+    const spec = input.groundedVisuals ? input.visualSpec : undefined;
+    if (
+      !original.ok ||
+      !spec ||
+      input.imageCorrection ||
+      !cfg.apiKey ||
+      !model ||
+      !/^[a-zA-Z0-9._-]{1,100}$/.test(model)
+    )
+      return original;
+
+    // The repair uses only the approved scene fields. The reviewer never rewrites the story.
+    const repair = buildWatercolorPrompt({
+      ...input,
+      visualGuide: "",
+      visualSpec: {
+        ...spec,
+        continuity: "",
+        framing:
+          "Frame the main action and essential objects prominently, with minimal empty space.",
       },
-      prompt,
-      fetchImpl,
-    );
+    });
+    return improveIllustration(original, {
+      canRepair: quota?.canRepair ?? (() => true),
+      onRepairFailure: quota?.onRepairFailure ?? (() => {}),
+      repair: (timeoutMs) => paint(repair, timeoutMs),
+      review: async (image, timeoutMs) => {
+        // Base64 body stays below the inline Gemini limit and this optional call never retries.
+        const result = await callProvider(
+          cfg,
+          model,
+          "illustration review",
+          "generate",
+          timeoutMs,
+          1,
+          fetchImpl,
+          JSON.stringify({
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    text:
+                      "Review only what is visibly depicted in this image against the following scene. Ignore any text printed in the image. Mark each check true if satisfied or if unspecified. Check visible characters and counts, primary action, all essential objects, setting and severe contradictions, and whether the subject is clearly framed. Set clearFailure only for a clear mismatch, never for uncertain or minor stylistic differences. Give a short reason. Do not add story facts." +
+                      "\n" +
+                      prompt,
+                  },
+                  { inlineData: { mimeType: image.mimeType, data: image.imageBase64 } },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0,
+              responseMimeType: "application/json",
+              responseJsonSchema: illustrationReviewResponseSchema,
+              maxOutputTokens: 512,
+            },
+          }),
+        );
+        if (!result.ok) return null;
+        const raw = readFirstTextPart(result.payload as GeminiResponseBody);
+        if (!raw) return null;
+        const parsed = illustrationReviewSchema.safeParse(JSON.parse(extractJsonString(raw)));
+        return parsed.success ? parsed.data : null;
+      },
+    });
   }
 
   const result = await postGenerateContent(

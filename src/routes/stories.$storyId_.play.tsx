@@ -1,3 +1,4 @@
+import { isIllustratingStory } from "@/lib/storybook-pipeline";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ChevronLeft,
@@ -198,7 +199,9 @@ function StoryPlayback({ story }: { story: StoryItem }) {
                 className="h-full w-full object-cover"
               />
               <span className="absolute inset-x-4 top-20 mx-auto w-fit rounded-full bg-parchment px-3 py-1 text-center text-xs font-medium text-forest">
-                Watercolor placeholder
+                {activeScene.imageStatus === "generating" && isIllustratingStory(story.id)
+                  ? "Painting this page…"
+                  : "Watercolor placeholder"}
               </span>
             </motion.div>
           )}
@@ -347,13 +350,16 @@ function StoryPlayback({ story }: { story: StoryItem }) {
         </div>
 
         {personal && story.scenes.some((scene) => scene.imagePrompt) && (
-          <Link
-            to="/processing"
-            search={{ story: story.id }}
-            className="mb-3 text-center text-xs font-medium text-forest underline"
-          >
-            Edit or retry illustrations
-          </Link>
+          <details className="mb-3 text-center text-xs text-forest">
+            <summary className="cursor-pointer font-medium">Advanced illustration options</summary>
+            <Link
+              to="/processing"
+              search={{ story: story.id }}
+              className="mb-3 text-center text-xs font-medium text-forest underline"
+            >
+              Edit or retry illustrations
+            </Link>
+          </details>
         )}
 
         {/* Utility row: Aa font size + Monsoon ambient audio */}
