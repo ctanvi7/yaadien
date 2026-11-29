@@ -28,7 +28,7 @@ Run `bun run test`, `bunx tsc --noEmit`, and `bun run build`. To exercise storag
 ### Gemini timeouts and recovery
 
 Set `GEMINI_TEXT_TIMEOUT_MS` and `GEMINI_IMAGE_TIMEOUT_MS` on the server to
-override the 45,000 ms text and 60,000 ms image budgets. Values from 1,000 to
+override the 45,000 ms text (including background scene planning) and 60,000 ms image budgets. Values from 1,000 to
 300,000 ms are accepted. For a local Docker run, try `GEMINI_IMAGE_TIMEOUT_MS=120000`
 if images require more time. Keep any reverse proxy or hosting request limit
 above the configured budget plus up to five seconds for model validation.
@@ -39,6 +39,11 @@ compatibility. The server logs the operation, model, attempt, latency, HTTP
 status, and a sanitized outcome code. Explicit HTTP 429 and 503 rejections can
 be retried within the deadline. Image timeouts and disconnected responses
 require an explicit single-scene retry because their provider outcome is unknown.
+Approved stories open with original audio, captions and watercolor placeholders
+before planning finishes. The open tab upgrades the saved illustration plan when
+Gemini responds. A reload can start work that was still queued. If it interrupts
+a request already sent, the saved story remains playable and the app avoids
+automatically sending the request again.
 Open a saved story in My Stories to retry unfinished illustrations without
 sending the original audio or rebuilding the scene plan.
 
@@ -191,7 +196,10 @@ to Gemini, without sending audio or the full transcript. Each grounded page
 gets at most one repair and two four-second reviews, with up to ten seconds
 for repair. A missing review, unclear result, provider error, or exhausted
 quota keeps the original image. This uses the configured accounts' existing
-quotas and does not change their billing settings.
+quotas and does not change their billing settings. If review reports
+`NOT_FOUND`, check that the configured `GEMINI_VISION_MODEL` is listed for the
+same API endpoint and project with `generateContent` support. Debug output
+includes the lookup identifier and HTTP status when available.
 
 ### Local illustration diagnostics
 

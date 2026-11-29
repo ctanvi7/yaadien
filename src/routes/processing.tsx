@@ -1,7 +1,6 @@
-import { recordIllustrationDiagnostics, recordPlanningDiagnostic } from "@/lib/illustration-diagnostics";
+import { recordIllustrationDiagnostics } from "@/lib/illustration-diagnostics";
 import {
   getTranscriptForReview,
-  illustrateStorybook,
   isIllustratingStory,
   openApprovedStorybook,
   withinDeadline,
@@ -36,13 +35,13 @@ import {
 import {
   applyMemoryCorrectionFn,
   generateSceneImageFn,
-  generateStoryScenesFn,
   getAiStatusFn,
   transcribeMemoryFn,
 } from "@/lib/gemini.functions";
 import type { AiStatusResult, TranscriptSegment } from "@/lib/gemini-types";
 import {
   loadPersonalStoryById,
+  markManualStoryImage,
   type PersistedPersonalStory,
   type PersistedSceneRecord,
 } from "@/lib/media-db";
@@ -387,52 +386,7 @@ function ProcessingScreen() {
       await openApprovedStorybook(draft, storyId, {
         save: persistPersonalStory,
         open,
-        ...(aiStatus?.illustrationDebug
-          ? { onPlanning: (report) => recordPlanningDiagnostic(storyId, report) }
-          : {}),
-        ...(aiStatus?.configured
-          ? {
-              plan: () =>
-                generateStoryScenesFn({
-                  data: {
-                    approvedTranscript: draft.approvedTranscript ?? draft.verbatimTranscript!,
-                    verbatimTranscript: draft.verbatimTranscript!,
-                    summary: draft.summary ?? draft.verbatimTranscript!.slice(0, 350),
-                    facts: draft.facts ?? [],
-                    segments: draft.segments ?? [],
-                    durationSec: draft.durationSec,
-                    detectedLanguage: draft.detectedLanguage,
-                    storyteller: "Family Elder",
-                  },
-                }),
-            }
-          : {}),
-        ...(aiStatus?.imageConfigured
-          ? {
-              illustrate: (story) => {
-                void illustrateStorybook(
-                  story,
-                  async (scene, sceneIndex) => {
-                    const result = await generateSceneImageFn({
-                      data: {
-                        storyId: story.id,
-                        storyTitle: story.title,
-                        visualGuide: story.visualGuide,
-                        scenePrompt: scene.imagePrompt,
-                        sceneCaption: scene.caption,
-                        visualSpec: scene.visualSpec,
-                        groundedVisuals: story.groundedVisuals,
-                        sceneIndex,
-                      },
-                    });
-                    recordIllustrationDiagnostics(story.id, result.diagnostics);
-                    return result;
-                  },
-                  (sceneId, patch) => patchPersonalStoryScene(story.id, sceneId, patch),
-                );
-              },
-            }
-          : {}),
+        planInBackground: Boolean(aiStatus?.configured || aiStatus?.imageConfigured),
       });
     } catch {
       setErrorMessage("Could not save this storybook. Your recording is still available.");
@@ -454,8 +408,11 @@ function ProcessingScreen() {
     activeRetry.current = true;
     setRetryingSceneId(scene.id);
     try {
-      const latest = await loadPersonalStoryById(createdStory.id);
-      if (!latest) throw new Error("Saved story unavailable");
+      const latest = await markManualStoryImage(createdStory.id, scene.id);
+      if (!latest) {
+        toast.info("An illustration is already in progress for this scene.");
+        return;
+      }
       const savedScene = latest.scenes.find((item) => item.id === scene.id);
       if (!savedScene) return;
       if (!correctedDescription && savedScene.imageStatus === "ready") {
