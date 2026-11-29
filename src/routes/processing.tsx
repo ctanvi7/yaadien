@@ -112,6 +112,7 @@ function ProcessingScreen() {
   const [isApplyingCorrection, setIsApplyingCorrection] = useState(false);
   const [isRecordingCorrection, setIsRecordingCorrection] = useState(false);
   const [createdStory, setCreatedStory] = useState<PersistedPersonalStory | null>(null);
+  const [sceneEdit, setSceneEdit] = useState<{ id: string; description: string } | null>(null);
   const [retryingSceneId, setRetryingSceneId] = useState<string | null>(null);
   const [audioOnlyTitle, setAudioOnlyTitle] = useState("");
   const [editingTranscript, setEditingTranscript] = useState(false);
@@ -414,6 +415,8 @@ function ProcessingScreen() {
                         storyTitle: story.title,
                         visualGuide: story.visualGuide,
                         scenePrompt: scene.imagePrompt,
+                        sceneCaption: scene.caption,
+                        visualSpec: scene.visualSpec,
                         sceneIndex,
                       },
                     }),
@@ -431,20 +434,23 @@ function ProcessingScreen() {
     }
   };
 
-  const handleRetrySingleScene = async (sceneIndex: number) => {
+  const handleRetrySingleScene = async (sceneIndex: number, correctedDescription?: string) => {
     if (!createdStory || activeRetry.current) return;
     if (isIllustratingStory(createdStory.id)) {
       toast.info("Illustrations are still being worked on. Your story is ready to play.");
       return;
     }
     const scene = createdStory.scenes[sceneIndex];
-    if (!scene || scene.imageStatus === "ready" || !scene.imagePrompt) return;
+    if (!scene || (!correctedDescription && (scene.imageStatus === "ready" || !scene.imagePrompt)))
+      return;
     activeRetry.current = true;
     setRetryingSceneId(scene.id);
     try {
       const latest = await loadPersonalStoryById(createdStory.id);
       if (!latest) throw new Error("Saved story unavailable");
-      if (latest.scenes.find((item) => item.id === scene.id)?.imageStatus === "ready") {
+      const savedScene = latest.scenes.find((item) => item.id === scene.id);
+      if (!savedScene) return;
+      if (!correctedDescription && savedScene.imageStatus === "ready") {
         setCreatedStory(latest);
         return;
       }
@@ -453,7 +459,10 @@ function ProcessingScreen() {
           storyId: createdStory.id,
           storyTitle: createdStory.title,
           visualGuide: createdStory.visualGuide,
-          scenePrompt: scene.imagePrompt,
+          scenePrompt: savedScene.imagePrompt || savedScene.caption,
+          sceneCaption: savedScene.caption,
+          visualSpec: savedScene.visualSpec,
+          imageCorrection: correctedDescription ?? savedScene.imageCorrection,
           sceneIndex,
         },
       });
@@ -464,6 +473,7 @@ function ProcessingScreen() {
           imageBlob,
           imageMimeType: imgRes.mimeType,
           imageError: "",
+          ...(correctedDescription ? { imageCorrection: correctedDescription } : {}),
         };
         await patchPersonalStoryScene(createdStory.id, scene.id, patch);
         setCreatedStory((prev) =>
@@ -474,12 +484,15 @@ function ProcessingScreen() {
               }
             : prev,
         );
+        setSceneEdit(null);
         toast.success(`Scene ${sceneIndex + 1} illustration ready.`);
       } else {
-        await patchPersonalStoryScene(createdStory.id, scene.id, {
-          imageStatus: "failed",
-          imageError: imgRes.message,
-        });
+        if (savedScene.imageStatus !== "ready") {
+          await patchPersonalStoryScene(createdStory.id, scene.id, {
+            imageStatus: "failed",
+            imageError: imgRes.message,
+          });
+        }
         const updated = await loadPersonalStoryById(createdStory.id);
         if (updated) setCreatedStory(updated);
         toast.error(imgRes.message);
@@ -1014,15 +1027,14 @@ function ProcessingScreen() {
               “{createdStory.title}” saved
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Open the story with its original voice and captions. Retry any unfinished illustration
-              below.
+              Retry an unfinished illustration or describe what a scene should show.
             </p>
 
             <div className="mt-3 space-y-2">
               {createdStory.scenes.map((scene, idx) => (
                 <div
                   key={scene.id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-parchment/80 px-3 py-2 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-parchment/80 px-3 py-2 text-xs"
                 >
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-medium text-ink">
@@ -1034,18 +1046,79 @@ function ProcessingScreen() {
                         : scene.imageError || "Illustration pending · audio story available"}
                     </p>
                   </div>
-                  {scene.imageStatus !== "ready" && scene.imagePrompt && (
-                    <button
-                      type="button"
-                      onClick={() => void handleRetrySingleScene(idx)}
-                      disabled={retryingSceneId !== null}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-forest px-3 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-45"
+                  <div className="flex shrink-0 flex-col gap-1">
+                    {scene.imageStatus !== "ready" && scene.imagePrompt && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRetrySingleScene(idx)}
+                        disabled={retryingSceneId !== null}
+                        className="inline-flex items-center gap-1 rounded-full bg-forest px-3 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-45"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${retryingSceneId === scene.id ? "animate-spin" : ""}`}
+                        />
+                        Retry
+                      </button>
+                    )}
+                    {scene.imagePrompt && (
+                      <button
+                        type="button"
+                        disabled={retryingSceneId !== null}
+                        onClick={() =>
+                          setSceneEdit({
+                            id: scene.id,
+                            description: (
+                              scene.imageCorrection ??
+                              (scene.visualSpec
+                                ? [
+                                    scene.visualSpec.cast,
+                                    scene.visualSpec.action,
+                                    scene.visualSpec.objects.join(", "),
+                                    scene.visualSpec.setting,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(". ")
+                                : scene.imagePrompt)
+                            ).slice(0, 600),
+                          })
+                        }
+                        className="px-2 py-1 text-forest underline disabled:opacity-45"
+                      >
+                        Edit illustration
+                      </button>
+                    )}
+                  </div>
+                  {sceneEdit?.id === scene.id && (
+                    <form
+                      className="w-full space-y-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const description = sceneEdit.description.trim();
+                        if (description) void handleRetrySingleScene(idx, description);
+                      }}
                     >
-                      <RefreshCw
-                        className={`h-3 w-3 ${retryingSceneId === scene.id ? "animate-spin" : ""}`}
+                      <label className="block text-forest" htmlFor={`scene-visual-${idx}`}>
+                        What should scene {idx + 1} show?
+                      </label>
+                      <textarea
+                        id={`scene-visual-${idx}`}
+                        rows={4}
+                        maxLength={600}
+                        value={sceneEdit.description}
+                        disabled={retryingSceneId !== null}
+                        onChange={(event) =>
+                          setSceneEdit({ id: scene.id, description: event.target.value })
+                        }
+                        className="w-full rounded-xl border border-border bg-parchment p-2 text-ink"
                       />
-                      <span>Retry</span>
-                    </button>
+                      <button
+                        type="submit"
+                        disabled={!sceneEdit.description.trim() || retryingSceneId !== null}
+                        className="rounded-full bg-forest px-3 py-1.5 text-primary-foreground disabled:opacity-45"
+                      >
+                        {retryingSceneId === scene.id ? "Generating…" : "Regenerate this scene"}
+                      </button>
+                    </form>
                   )}
                 </div>
               ))}

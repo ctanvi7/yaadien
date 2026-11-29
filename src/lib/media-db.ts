@@ -1,4 +1,4 @@
-import type { TranscriptSegment } from "./gemini-types";
+import type { SceneVisualSpec, TranscriptSegment } from "./gemini-types";
 
 const DB_NAME = "yaadein-media-v1";
 const DB_VERSION = 1;
@@ -34,6 +34,8 @@ export interface PersistedSceneRecord {
   startSec: number;
   endSec: number;
   imagePrompt: string;
+  visualSpec?: SceneVisualSpec | undefined;
+  imageCorrection?: string;
   placeholderImage?: string;
   imageStatus: SceneImageStatus;
   imageBlob?: Blob;
