@@ -1,0 +1,88 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { StorybookPreparation } from "@/components/StorybookPreparation";
+import type { PersistedPersonalStory } from "@/lib/media-db";
+
+const { navigate, load, active } = vi.hoisted(() => ({
+  navigate: vi.fn(async () => {}),
+  load: vi.fn(),
+  active: vi.fn(),
+}));
+
+vi.mock("@tanstack/react-router", () => ({
+  useNavigate: () => navigate,
+  Link: ({ children }: { children: React.ReactNode }) => (
+    <a href="/stories/test/play">{children}</a>
+  ),
+}));
+vi.mock("@/lib/storybook-store", () => ({ useStorybook: () => ({ storiesReady: true }) }));
+vi.mock("@/components/StorybookChrome", () => ({
+  StorybookShell: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("@/lib/media-db", () => ({ loadPersonalStoryById: load }));
+vi.mock("@/lib/storybook-pipeline", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/storybook-pipeline")>()),
+  isPreparingStory: active,
+}));
+
+function story(ready: number, lastBlob = true): PersistedPersonalStory {
+  return {
+    id: "memory-test",
+    planning: "finished",
+    scenes: Array.from({ length: 4 }, (_, index) => ({
+      imageStatus: index < ready ? "ready" : "generating",
+      ...(index < ready && (index < 3 || lastBlob) ? { imageBlob: new Blob(["image"]) } : {}),
+    })),
+  } as PersistedPersonalStory;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+it("auto-opens only after the fourth actual image is saved", async () => {
+  vi.useFakeTimers();
+  active.mockReturnValue(true);
+  load.mockResolvedValue(story(4, false));
+  render(<StorybookPreparation storyId="memory-test" />);
+  await act(async () => {});
+  expect(navigate).not.toHaveBeenCalled();
+  load.mockResolvedValue(story(4));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(750);
+  });
+  expect(navigate).toHaveBeenCalledWith({
+    to: "/stories/$storyId/play",
+    params: { storyId: "memory-test" },
+    replace: true,
+  });
+});
+
+it("offers early opening after 20 seconds while a two-page book is still painting", async () => {
+  vi.useFakeTimers();
+  active.mockReturnValue(true);
+  load.mockResolvedValue(story(2));
+  render(<StorybookPreparation storyId="memory-test" />);
+  await act(async () => {});
+  expect(screen.queryByText("Open storybook now")).toBeNull();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(20_000);
+  });
+  expect(screen.getByText("Open storybook now")).toBeTruthy();
+  fireEvent.click(screen.getByText("Keep waiting"));
+  expect(screen.queryByText("Keep waiting")).toBeNull();
+  expect(screen.getByText("Open storybook now")).toBeTruthy();
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it("immediately offers the saved story when generation stopped or a refresh interrupted it", async () => {
+  active.mockReturnValue(false);
+  load.mockResolvedValue(story(2));
+  render(<StorybookPreparation storyId="memory-test" />);
+  await act(async () => {});
+  expect(screen.getByText("Open storybook now")).toBeTruthy();
+  expect(screen.getByText(/original voice are safely saved/)).toBeTruthy();
+  expect(navigate).not.toHaveBeenCalled();
+});

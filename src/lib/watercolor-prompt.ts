@@ -1,12 +1,12 @@
 import type { SceneVisualSpec } from "./gemini-types";
 
 const PROMPT_LIMIT = 2048;
-const STYLE =
-  "Dreamy watercolor, hand-painted on textured ivory paper. Luminous washes, rich but soft pigments, delicate linework, refined faces, elegant storybook composition, soft magical lighting and painterly depth.";
+export const YAADEIN_DREAMY_WATERCOLOR =
+  "Dreamy watercolor, hand-painted on textured ivory paper. Transparent pigment washes on cold-pressed grain, delicate pencil contours, soft pigment blooms and feathered edges. Ivory and soft earth neutrals with harmonious scene accents, luminous highlights and gentle shadows, nuanced faces and atmospheric depth. Preserve the scene’s stated colors, light and weather.";
 const COMPOSITION =
   "Keep the main characters prominent, the action easy to read, and essential objects clearly visible. Use the frame fully.";
 const EXCLUSIONS =
-  "No unrelated characters or animals, anachronistic objects, invented cultural clothing, text or watermarks. Avoid flat lighting, muddy color, crude sketchiness and stock-art styling.";
+  "No unrelated characters or animals, anachronistic objects, invented cultural clothing, text or watermarks. Avoid harsh outlines, muddy colors, anime, vector art, 3D and photorealism.";
 
 interface WatercolorInput {
   sceneIndex: number;
@@ -62,17 +62,17 @@ export function buildWatercolorPrompt(input: WatercolorInput) {
     ? [`Scene action and required objects: ${correction.slice(0, 600)}`]
     : spec
       ? [
-          `Primary action: ${spec.action}`,
-          spec.objects.length ? `Show prominently: ${spec.objects.join(", ")}.` : "",
           `On-screen cast only: ${spec.cast}`,
           appearance && `Essential appearance: ${appearance}`,
+          `Primary action: ${spec.action}`,
+          spec.objects.length ? `Show prominently: ${spec.objects.join(", ")}.` : "",
         ]
       : [
           `Depict this scene's action and make its objects visible: ${(input.sceneCaption ?? input.scenePrompt).slice(0, 900)}`,
         ];
   const framing = !correction ? spec?.framing : undefined;
   const composition = `Shot type: ${shotType(framing)}. ${COMPOSITION}`;
-  const style = `Style: ${STYLE}`;
+  const style = `Style: ${YAADEIN_DREAMY_WATERCOLOR}`;
   const exclusions = `Exclusions: ${EXCLUSIONS}${mustShowUncoveredHair ? " No headscarf, hijab, veil, or other covering hiding the essential hair." : ""}`;
   const lead = [...core.filter(Boolean), composition].join("\n");
   const tail = `Page ${input.sceneIndex + 1} of 4. ${style}\n${exclusions}`;
@@ -81,10 +81,10 @@ export function buildWatercolorPrompt(input: WatercolorInput) {
     spec && !correction
       ? [
           spec.setting && `Setting: ${spec.setting}`,
-          framing && `Framing: ${framing}`,
           spec.atmosphere && `Time and atmosphere: ${spec.atmosphere}`,
           (spec.castGuide ?? input.visualGuide).trim() &&
             `Continuity for this scene’s cast and setting only: ${(spec.castGuide ?? input.visualGuide).trim()}`,
+          framing && `Framing: ${framing}`,
           spec.continuity && `Continuity: ${spec.continuity}`,
         ]
           .filter(Boolean)

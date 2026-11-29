@@ -87,12 +87,11 @@ function fallbackPlan(transcript: string, duration: number): ScenePlanPayload {
     scenes: Array.from({ length: 4 }, (_, index) => {
       const start = Math.floor((index * words.length) / 4);
       const end = Math.floor(((index + 1) * words.length) / 4);
-      const caption = (
+      const caption =
         (beats?.[index] ?? words.slice(start, end).join(" ")) ||
         words[Math.min(start, words.length - 1)] ||
-        transcript
-      ).slice(0, 240);
-      const visualSpec = localVisualSpec(caption);
+        transcript;
+      const visualSpec = localVisualSpec(caption.slice(0, 240));
       return {
         id: `scene-${index + 1}`,
         caption,
@@ -145,6 +144,7 @@ export async function openApprovedStorybook(
     approvedTranscript,
     facts: draft.facts ?? [],
     visualGuide: plan.visualGuide,
+    ...(draft.segments?.length ? { captionSegments: draft.segments } : {}),
     groundedVisuals: true,
     ...(actions.planInBackground
       ? { planning: "pending" as const, planningSegments: draft.segments }
@@ -189,6 +189,7 @@ export async function finishApprovedStorybook(
     complete: (
       id: string,
       update: (story: PersistedPersonalStory) => PersistedPersonalStory,
+      failed: boolean,
     ) => Promise<PersistedPersonalStory | null>;
     plan: (story: PersistedPersonalStory) => Promise<ScenePlanResult>;
     onPlanning?: (diagnostic: PlanningDiagnostic) => void;
@@ -208,10 +209,13 @@ export async function finishApprovedStorybook(
       message: "Scene planning did not complete.",
     };
   }
-  const saved = await actions.complete(id, (latest) =>
-    result.ok && latest.approvedTranscript === story.approvedTranscript
-      ? applyBackgroundPlan(latest, result.data)
-      : latest,
+  const saved = await actions.complete(
+    id,
+    (latest) =>
+      result.ok && latest.approvedTranscript === story.approvedTranscript
+        ? applyBackgroundPlan(latest, result.data)
+        : latest,
+    !result.ok,
   );
   actions.onPlanning?.(
     result.ok
@@ -223,6 +227,37 @@ export async function finishApprovedStorybook(
         },
   );
   return saved;
+}
+
+const activePreparations = new Set<string>();
+
+export async function withStoryPreparation(id: string, prepare: () => Promise<void>) {
+  if (activePreparations.has(id)) return;
+  activePreparations.add(id);
+  try {
+    await prepare();
+  } finally {
+    activePreparations.delete(id);
+  }
+}
+
+export function isPreparingStory(id: string) {
+  return activePreparations.has(id);
+}
+
+export function getStoryPreparation(story: PersistedPersonalStory, active: boolean) {
+  const ready = story.scenes.filter(
+    (scene) => scene.imageStatus === "ready" && Boolean(scene.imageBlob?.size),
+  ).length;
+  if (story.scenes.length === 4 && ready === 4) return { state: "complete", ready } as const;
+  if (active) {
+    return {
+      state:
+        story.planning === "finished" || story.planning === "failed" ? "illustrating" : "planning",
+      ready,
+    } as const;
+  }
+  return { state: ready ? "partial" : "failed", ready } as const;
 }
 
 const activeIllustrations = new Set<string>();

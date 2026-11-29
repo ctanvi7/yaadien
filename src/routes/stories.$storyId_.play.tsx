@@ -12,10 +12,11 @@ import {
   RotateCcw,
   RotateCw,
 } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { StorybookShell } from "@/components/StorybookChrome";
 import { monsoonRain, speakGentleLine, stopSpeaking } from "@/lib/audio-engine";
+import { createNarrationCaption, revealNarrationCaption } from "@/lib/narration-captions";
 import { formatTimecode, originalCaptionLanguage, type StoryItem } from "@/lib/story-data";
 import { useStorybook } from "@/lib/storybook-store";
 
@@ -61,6 +62,8 @@ function StoryPlayerScreen() {
 function StoryPlayback({ story }: { story: StoryItem }) {
   const { settings } = useStorybook();
   const personal = story.isSample === false;
+  const reduceMotion = useReducedMotion();
+  const animateWords = settings.gentleAnimations && !reduceMotion;
   const audioRef = useRef<HTMLAudioElement>(null);
   const [isPlaying, setIsPlaying] = useState(!personal && settings.autoPlayStories);
   const [currentSec, setCurrentSec] = useState(personal ? 0 : 12);
@@ -71,7 +74,8 @@ function StoryPlayback({ story }: { story: StoryItem }) {
   const [largeFont, setLargeFont] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [showOriginalScript, setShowOriginalScript] = useState(false);
+  const [showOriginalScript, setShowOriginalScript] = useState(personal);
+  const [fullCaptions, setFullCaptions] = useState(false);
 
   const currentSceneIndex = Math.max(
     0,
@@ -81,6 +85,14 @@ function StoryPlayback({ story }: { story: StoryItem }) {
     ),
   );
   const activeScene = story.scenes[currentSceneIndex] ?? story.scenes[0]!;
+  const captionText = showOriginalScript ? activeScene.originalCaption : activeScene.caption;
+  const narration = useMemo(
+    () => createNarrationCaption(captionText, activeScene.startSec, activeScene.endSec,
+      story.captionSegments ?? [], showOriginalScript),
+    [captionText, activeScene.startSec, activeScene.endSec, story.captionSegments, showOriginalScript],
+  );
+  const revealed = revealNarrationCaption(narration, currentSec >= duration ? activeScene.endSec : currentSec);
+
 
   useEffect(() => {
     if (personal || !isPlaying) return;
@@ -170,8 +182,14 @@ function StoryPlayback({ story }: { story: StoryItem }) {
           onTimeUpdate={({ currentTarget }) => setCurrentSec(currentTarget.currentTime)}
           onSeeked={({ currentTarget }) => setCurrentSec(currentTarget.currentTime)}
           onPlay={() => setIsPlaying(true)}
-          onPause={() => setIsPlaying(false)}
-          onEnded={() => setIsPlaying(false)}
+          onPause={({ currentTarget }) => {
+            setCurrentSec(currentTarget.currentTime);
+            setIsPlaying(false);
+          }}
+          onEnded={({ currentTarget }) => {
+            setCurrentSec(currentTarget.currentTime);
+            setIsPlaying(false);
+          }}
           onError={() => setPlaybackError("The original recording could not be loaded.")}
         />
       )}
@@ -255,11 +273,27 @@ function StoryPlayback({ story }: { story: StoryItem }) {
             className="w-full rounded-2xl bg-ink/72 px-4 py-3 text-center text-parchment shadow-lg backdrop-blur-sm transition-all"
           >
             <p
-              className={`font-serif leading-snug transition-all ${
+              className={`font-serif leading-snug transition-all ${personal ? "max-h-24 min-h-[2.5em] overflow-y-auto break-words" : ""} ${
                 largeFont ? "text-xl" : "text-[17px]"
               }`}
             >
-              {showOriginalScript ? activeScene.originalCaption : activeScene.caption}
+              {personal && !fullCaptions ? (
+                <>
+                  {revealed.before}
+                  {revealed.current && (
+                    <motion.mark
+                      key={`${activeScene.id}:${revealed.before}:${revealed.current}`}
+                      initial={animateWords ? { opacity: 0.55 } : false}
+                      animate={{ opacity: 1 }}
+                      transition={{ duration: animateWords ? 0.16 : 0 }}
+                      className="rounded-sm bg-parchment/20 text-parchment"
+                    >
+                      {revealed.current}
+                    </motion.mark>
+                  )}
+                  {revealed.after}
+                </>
+              ) : captionText}
             </p>
             <span className="mt-1 block text-[10px] tracking-wider uppercase text-parchment/75">
               Scene {currentSceneIndex + 1} of {story.scenes.length}
@@ -383,6 +417,18 @@ function StoryPlayback({ story }: { story: StoryItem }) {
           >
             <span>Aa</span>
           </button>
+
+          {personal && (
+            <label className="flex flex-col text-xs text-forest">
+              Caption mode
+              <select value={fullCaptions ? "full" : "follow"}
+                onChange={(event) => setFullCaptions(event.target.value === "full")}
+                className="rounded-md border border-border bg-parchment px-2 py-1">
+                <option value="follow">Follow narration</option>
+                <option value="full">Full captions</option>
+              </select>
+            </label>
+          )}
 
           {!personal && (
             <Link
