@@ -26,6 +26,7 @@ export interface AiStatusResult {
   transcriptionModel?: string;
   textModel: string;
   imageModel: string;
+  imageConfigured?: boolean;
 }
 
 export const transcriptSegmentSchema = z.object({

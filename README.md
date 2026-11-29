@@ -103,3 +103,32 @@ A daily or zero quota ends the batch early. The original voice and captions
 remain playable with labeled bundled watercolor artwork for missing scenes.
 Open **Retry unfinished illustrations** from the saved player to retry only
 the selected scene once quota becomes available.
+
+### Optional Cloudflare Workers AI illustrations
+
+Cloudflare can paint the four scenes while Gemini continues transcription and
+scene planning. The story opens first with the original audio, captions and
+bundled placeholders. Each successful image is saved separately. To retry a
+failed page, open **Retry unfinished illustrations** from the story player.
+
+1. Create or sign in to a [Cloudflare account](https://dash.cloudflare.com/).
+   On the Workers AI page, copy the account ID and use **Create a Workers AI API
+   Token**. If creating a custom token, scope **Workers AI Read** and
+   **Workers AI Edit** to that account. See [Cloudflare’s REST setup guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/).
+2. In your local Docker `.env`, set `IMAGE_PROVIDER=cloudflare`, your
+   `CLOUDFLARE_ACCOUNT_ID`, and your `CLOUDFLARE_API_TOKEN`. Keep the existing
+   Gemini configuration for voice and planning. Keep the token on the server.
+   Judges use the storybook as usual and never enter credentials.
+3. Run `docker compose up --build -d` and try a short, non-private memory.
+   The server uses [FLUX.1 Schnell](https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/)
+   with four diffusion steps. It sends the shared character and setting guide
+   plus the current approved scene description, without sending the audio to
+   Cloudflare. Visual continuity is prompt-based and can vary between pages.
+
+The default remains `IMAGE_PROVIDER=gemini`. Use `IMAGE_PROVIDER=none` to
+leave the bundled watercolor pages in place. Docker can start with all
+credentials blank. Cloudflare’s [Workers AI Free allocation](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+is 10,000 neurons per day across usage on the account, resetting at 00:00 UTC.
+Model availability and remaining credits can vary. The app never upgrades
+the account. Workers Paid plans can incur overage charges. When the free
+allocation is exhausted or generation fails, playback continues with placeholders.

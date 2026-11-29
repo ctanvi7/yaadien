@@ -1,3 +1,4 @@
+import { CLOUDFLARE_IMAGE_MODEL, runCloudflareImage } from "./cloudflare-image.server";
 import { readQuotaResponse } from "./gemini-quota";
 import { sniffRecordingMime } from "./audio-utils";
 import { prepareTranscriptReview } from "./transcript-review";
@@ -37,6 +38,9 @@ export interface GeminiRuntimeConfig {
   sttModel: string | undefined;
   sttKey: string | undefined;
   imageModel: string;
+  imageProvider: string;
+  cloudflareAccountId: string;
+  cloudflareApiToken: string;
   apiBase: string;
   textTimeoutMs: number;
   transcriptionTimeoutMs: number;
@@ -63,11 +67,21 @@ export function readGeminiConfig(
     sttModel: env["STT_MODEL"]?.trim(),
     sttKey: env["STT_API_KEY"]?.trim(),
     imageModel,
+    imageProvider: env["IMAGE_PROVIDER"]?.trim().toLowerCase() || "gemini",
+    cloudflareAccountId: env["CLOUDFLARE_ACCOUNT_ID"]?.trim() ?? "",
+    cloudflareApiToken: env["CLOUDFLARE_API_TOKEN"]?.trim() ?? "",
     apiBase,
     transcriptionTimeoutMs: timeoutSetting(env["GEMINI_TRANSCRIPTION_TIMEOUT_MS"], 30_000),
     textTimeoutMs: timeoutSetting(env["GEMINI_TEXT_TIMEOUT_MS"], 45_000),
     imageTimeoutMs: timeoutSetting(env["GEMINI_IMAGE_TIMEOUT_MS"], 60_000),
   };
+}
+
+function hasImageCredentials(cfg: GeminiRuntimeConfig): boolean {
+  if (cfg.imageProvider === "cloudflare") {
+    return /^[a-f0-9]{32}$/i.test(cfg.cloudflareAccountId) && Boolean(cfg.cloudflareApiToken);
+  }
+  return cfg.imageProvider === "gemini" && Boolean(cfg.apiKey);
 }
 
 export function getGeminiStatus(
@@ -79,7 +93,8 @@ export function getGeminiStatus(
     transcriptionConfigured: Boolean(cfg.apiKey || (cfg.sttUrl && cfg.sttModel)),
     transcriptionModel: cfg.transcriptionModel,
     textModel: cfg.textModel,
-    imageModel: cfg.imageModel,
+    imageModel: cfg.imageProvider === "cloudflare" ? CLOUDFLARE_IMAGE_MODEL : cfg.imageModel,
+    imageConfigured: hasImageCredentials(cfg),
   };
 }
 
@@ -740,16 +755,16 @@ export async function runGenerateSceneImage(
   cfg: GeminiRuntimeConfig = readGeminiConfig(),
   fetchImpl: typeof fetch = fetch,
 ): Promise<SceneImageResult> {
-  if (!cfg.apiKey) return notConfiguredError();
+  if (!hasImageCredentials(cfg)) return notConfiguredError();
   // Share overlapping production requests without retaining prompts or finished images.
   if (fetchImpl !== globalThis.fetch) return generateSceneImage(input, cfg, fetchImpl);
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(
       JSON.stringify([
-        cfg.apiBase,
-        cfg.apiKey,
-        cfg.imageModel,
+        cfg.imageProvider,
+        cfg.imageProvider === "cloudflare" ? cfg.cloudflareAccountId : cfg.apiBase,
+        cfg.imageProvider === "cloudflare" ? CLOUDFLARE_IMAGE_MODEL : cfg.imageModel,
         input.storyId ?? input.storyTitle,
         input.storyTitle,
         input.visualGuide,
@@ -764,7 +779,10 @@ export async function runGenerateSceneImage(
   const existing = inFlightImages.get(key);
   if (existing) return existing;
   const storyKey = input.storyId ?? input.storyTitle;
-  const modelKey = `${cfg.apiBase}/${cfg.imageModel}`;
+  const modelKey =
+    cfg.imageProvider === "cloudflare"
+      ? `cloudflare/${cfg.cloudflareAccountId}/${CLOUDFLARE_IMAGE_MODEL}`
+      : `${cfg.apiBase}/${cfg.imageModel}`;
   const cooldown = imageCooldowns.get(modelKey);
   if (cooldown && cooldown.until > Date.now()) {
     return cooldown.result.code === "IMAGE_RATE_LIMITED"
@@ -805,6 +823,24 @@ async function generateSceneImage(
   cfg: GeminiRuntimeConfig,
   fetchImpl: typeof fetch,
 ): Promise<SceneImageResult> {
+  if (cfg.imageProvider === "cloudflare") {
+    // Budget each part independently so a long shared guide cannot erase this scene's action.
+    const prompt = [
+      "Hand-painted nostalgic Indian family storybook watercolor, aged ivory paper, soft washes and pencil contours. No text or watermarks.",
+      `Shared continuity for every page: keep the same people, facial features, ages, clothing, setting and palette. ${input.visualGuide.slice(0, 850)}`,
+      `Page ${input.sceneIndex + 1} of 4, "${input.storyTitle.slice(0, 90)}": depict this action only, using a distinct composition. ${input.scenePrompt.slice(0, 750)}`,
+    ].join("\n");
+    return runCloudflareImage(
+      {
+        accountId: cfg.cloudflareAccountId,
+        apiToken: cfg.cloudflareApiToken,
+        timeoutMs: cfg.imageTimeoutMs,
+      },
+      prompt,
+      fetchImpl,
+    );
+  }
+
   const prompt = [
     `Hand-painted nostalgic Indian children's storybook watercolor illustration for "${input.storyTitle}", Scene ${input.sceneIndex + 1} of 4.`,
     `Shared visual guide (keep characters, clothing, and setting consistent): ${input.visualGuide}`,

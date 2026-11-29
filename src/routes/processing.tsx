@@ -400,6 +400,10 @@ function ProcessingScreen() {
                     storyteller: "Family Elder",
                   },
                 }),
+            }
+          : {}),
+        ...(aiStatus?.imageConfigured
+          ? {
               illustrate: (story) => {
                 void illustrateStorybook(
                   story,
