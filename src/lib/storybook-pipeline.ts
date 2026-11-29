@@ -66,8 +66,7 @@ function fallbackPlan(transcript: string, duration: number): ScenePlanPayload {
     title: words.slice(0, 7).join(" ").slice(0, 90),
     era: "Family Memory",
     tags: ["Family Memory"],
-    visualGuide:
-      "A soft nostalgic watercolor family story. Illustrate only details in the caption.",
+    visualGuide: "Keep only the people, action, objects and setting described in the scene.",
     scenes: Array.from({ length: 4 }, (_, index) => {
       const start = Math.floor((index * words.length) / 4);
       const end = Math.floor(((index + 1) * words.length) / 4);
@@ -136,6 +135,7 @@ export async function openApprovedStorybook(
     approvedTranscript,
     facts: draft.facts ?? [],
     visualGuide: plan.visualGuide,
+    groundedVisuals: true,
     scenes: plan.scenes.map((scene, index) => ({
       ...scene,
       id: `scene-${index + 1}`,

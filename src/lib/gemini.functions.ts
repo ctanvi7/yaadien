@@ -48,6 +48,7 @@ const sceneImageInputSchema = z.object({
   sceneIndex: z.number().int().min(0).max(3),
   visualSpec: sceneVisualSpecSchema.optional(),
   imageCorrection: z.string().trim().min(1).max(600).optional(),
+  groundedVisuals: z.boolean().optional(),
 });
 
 export const getAiStatusFn = createServerFn({ method: "GET" }).handler(async () => {
