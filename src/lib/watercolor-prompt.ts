@@ -1,8 +1,12 @@
 import type { SceneVisualSpec } from "./gemini-types";
 
 const PROMPT_LIMIT = 2048;
-const ART_DIRECTION =
-  "Dreamy watercolor with a muted palette, aged ivory paper, soft washes, and delicate pencil contours. One clear composition; no additional figures, text, or watermarks.";
+const STYLE =
+  "Dreamy watercolor, hand-painted on textured ivory paper. Luminous washes, rich but soft pigments, delicate linework, refined faces, elegant storybook composition, soft magical lighting and painterly depth.";
+const COMPOSITION =
+  "Keep the main characters prominent, the action easy to read, and essential objects clearly visible. Use the frame fully.";
+const EXCLUSIONS =
+  "No unrelated characters or animals, anachronistic objects, invented cultural clothing, text or watermarks. Avoid flat lighting, muddy color, crude sketchiness and stock-art styling.";
 
 interface WatercolorInput {
   sceneIndex: number;
@@ -32,9 +36,9 @@ export function describeWatercolorPrompt(input: WatercolorInput) {
             "action",
             ...(spec.objects.length ? ["objects"] : []),
             "cast",
-            ...(["setting", "atmosphere", "framing", "continuity"] as const).filter(
-              (key) => spec[key],
-            ),
+            ...(
+              ["setting", "atmosphere", "framing", "continuity", "appearanceFocus"] as const
+            ).filter((key) => spec[key]),
           ]
         : [input.sceneCaption ? "sceneCaption" : "scenePrompt"],
     sharedGuideUsed: Boolean(spec && !correction && (spec.castGuide ?? input.visualGuide).trim()),
@@ -43,32 +47,49 @@ export function describeWatercolorPrompt(input: WatercolorInput) {
   };
 }
 
+function shotType(framing?: string) {
+  if (/close[ -]?up/i.test(framing ?? "")) return "Close-up";
+  if (/wide|establishing/i.test(framing ?? "")) return "Wide establishing shot";
+  return "Medium shot";
+}
+
 export function buildWatercolorPrompt(input: WatercolorInput) {
   const spec = input.groundedVisuals ? input.visualSpec : undefined;
   const correction = input.imageCorrection?.trim();
-  const lines = correction
+  const appearance = !correction ? spec?.appearanceFocus : undefined;
+  const mustShowUncoveredHair = /hair uncovered/i.test(appearance ?? "");
+  const core = correction
     ? [`Scene action and required objects: ${correction.slice(0, 600)}`]
     : spec
       ? [
           `Primary action: ${spec.action}`,
           spec.objects.length ? `Show prominently: ${spec.objects.join(", ")}.` : "",
           `On-screen cast only: ${spec.cast}`,
-          spec.setting && `Setting: ${spec.setting}`,
-          spec.atmosphere && `Time and atmosphere: ${spec.atmosphere}`,
-          spec.framing && `Framing: ${spec.framing}`,
-          spec.continuity && `Continuity: ${spec.continuity}`,
-        ].filter(Boolean)
+          appearance && `Essential appearance: ${appearance}`,
+        ]
       : [
-          `Depict this scene's action and make its objects visible: ${(input.sceneCaption ?? input.scenePrompt).slice(0, 1100)}`,
+          `Depict this scene's action and make its objects visible: ${(input.sceneCaption ?? input.scenePrompt).slice(0, 900)}`,
         ];
-
-  const lead = lines.join("\n");
-  const direction = `Page ${input.sceneIndex + 1} of 4. ${ART_DIRECTION}`;
-  const continuityLead = "Continuity for this scene’s cast and setting only: ";
-  const budget = PROMPT_LIMIT - lead.length - direction.length - continuityLead.length - 2;
-  const guide =
+  const framing = !correction ? spec?.framing : undefined;
+  const composition = `Shot type: ${shotType(framing)}. ${COMPOSITION}`;
+  const style = `Style: ${STYLE}`;
+  const exclusions = `Exclusions: ${EXCLUSIONS}${mustShowUncoveredHair ? " No headscarf, hijab, veil, or other covering hiding the essential hair." : ""}`;
+  const lead = [...core.filter(Boolean), composition].join("\n");
+  const tail = `Page ${input.sceneIndex + 1} of 4. ${style}\n${exclusions}`;
+  const budget = Math.max(0, PROMPT_LIMIT - lead.length - tail.length - 2);
+  const supporting =
     spec && !correction
-      ? (spec.castGuide ?? input.visualGuide).trim().slice(0, Math.max(0, budget))
+      ? [
+          spec.setting && `Setting: ${spec.setting}`,
+          framing && `Framing: ${framing}`,
+          spec.atmosphere && `Time and atmosphere: ${spec.atmosphere}`,
+          (spec.castGuide ?? input.visualGuide).trim() &&
+            `Continuity for this scene’s cast and setting only: ${(spec.castGuide ?? input.visualGuide).trim()}`,
+          spec.continuity && `Continuity: ${spec.continuity}`,
+        ]
+          .filter(Boolean)
+          .join("\n")
+          .slice(0, budget)
       : "";
-  return [lead, guide ? continuityLead + guide : "", direction].filter(Boolean).join("\n");
+  return [lead, supporting, tail].filter(Boolean).join("\n");
 }
