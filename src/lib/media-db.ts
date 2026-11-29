@@ -232,7 +232,7 @@ export async function loadPersonalStoryById(id: string): Promise<PersistedPerson
 async function patchSavedStory(
   id: string,
   patch: (story: PersistedPersonalStory) => PersistedPersonalStory | null,
-) {
+): Promise<PersistedPersonalStory | null> {
   let updated: PersistedPersonalStory | null = null;
   await runTx(STORIES_STORE, "readwrite", (store) => {
     const request = store.get(id);
