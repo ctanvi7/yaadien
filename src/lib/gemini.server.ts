@@ -329,8 +329,11 @@ async function postGenerateContent(
   if (!cfg.apiKey) return notConfiguredError();
   if (!/^[a-zA-Z0-9._-]{1,100}$/.test(model))
     return operationError(operation, "invalid model name.");
-  const modelError = await checkModel(cfg, model, operation, fetchImpl);
-  if (modelError) return modelError;
+  // Scene planning has a short UI deadline. The generation request already validates model access.
+  if (operation !== "scene planning") {
+    const modelError = await checkModel(cfg, model, operation, fetchImpl);
+    if (modelError) return modelError;
+  }
 
   const image = operation === "image generation";
   const deadline =
@@ -339,7 +342,9 @@ async function postGenerateContent(
       ? cfg.imageTimeoutMs
       : operation === "transcription"
         ? cfg.transcriptionTimeoutMs
-        : cfg.textTimeoutMs);
+        : operation === "scene planning"
+          ? Math.min(cfg.textTimeoutMs, 4_300)
+          : cfg.textTimeoutMs);
   const requestBody = JSON.stringify(body);
   for (let attempt = 1; ; attempt++) {
     const result = await callProvider(
@@ -363,6 +368,10 @@ async function postGenerateContent(
         message:
           "This Gemini project has no image quota available for the configured model. Check its limits in Google AI Studio. Your audio story is ready to play.",
       };
+    }
+    if (operation === "scene planning" && status === 429 && result.exhausted) {
+      return { ...operationError(operation, "Gemini planning quota is exhausted."),
+        planningFailure: "provider-quota" };
     }
     const rejected = result.reason !== "TIMEOUT" && (status === 429 || status === 503);
     const transientText =
@@ -402,10 +411,10 @@ async function postGenerateContent(
     if (status === 401 || status === 403)
       return operationError(operation, `credentials or model access denied (HTTP ${status}).`);
     if (status === 400)
-      return operationError(
-        operation,
-        `model "${model}" rejected the request (HTTP 400). Check its supported inputs and outputs.`,
-      );
+      return {
+        ...operationError(operation, `model "${model}" rejected the request (HTTP 400).`),
+        ...(operation === "scene planning" ? { planningFailure: "request-rejected" as const } : {}),
+      };
     if (result.reason === "INVALID_RESPONSE") {
       return {
         ok: false,
@@ -729,6 +738,7 @@ export async function runGenerateStoryScenes(
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       generationConfig: {
         temperature: 0.3,
+        thinkingConfig: speechThinkingConfig(cfg.textModel),
         responseMimeType: "application/json",
         responseJsonSchema: storyboardResponseSchema,
       },
@@ -737,39 +747,30 @@ export async function runGenerateStoryScenes(
     fetchImpl,
   );
 
-  if (!result.ok) return result;
+  if (!result.ok) return {
+    ...result,
+    planningFailure: result.planningFailure ??
+      (result.code === "UPSTREAM_TIMEOUT" ? "provider-timeout" :
+        result.code === "AI_NOT_CONFIGURED" ? "not-configured" : "provider-error"),
+  };
   const text = readFirstTextPart(result.payload);
-  if (!text) {
-    return { ok: false, code: "INVALID_RESPONSE", message: "AI returned an empty scene plan." };
-  }
-
+  let body: unknown;
   try {
-    const parsed = scenePlanPayloadSchema.safeParse(JSON.parse(extractJsonString(text)));
-    if (!parsed.success) {
-      return {
-        ok: false,
-        code: "INVALID_RESPONSE",
-        message: "AI scene plan did not return 4 valid scenes.",
-      };
-    }
-    const plan = checkStoryboard(parsed.data, input.approvedTranscript);
-    if (!plan) {
-      return {
-        ok: false,
-        code: "INVALID_RESPONSE",
-        message: "The visual plan could not be confirmed against the approved transcript.",
-      };
-    }
-    return {
-      ok: true,
-      data: {
-        ...plan,
-        scenes: normalizeSceneTimings(plan.scenes, input.durationSec),
-      },
-    };
+    body = JSON.parse(extractJsonString(text ?? ""));
   } catch {
-    return { ok: false, code: "INVALID_RESPONSE", message: "AI scene plan was not valid JSON." };
+    return { ok: false, code: "INVALID_RESPONSE", planningFailure: "malformed-json", message: "AI returned empty or invalid scene JSON." };
   }
+  const parsed = scenePlanPayloadSchema.safeParse(body);
+  if (!parsed.success) return {
+    ok: false, code: "INVALID_RESPONSE", planningFailure: "payload-shape",
+    message: "AI scene plan did not return four valid scenes.",
+  };
+  const plan = checkStoryboard(parsed.data, input.approvedTranscript);
+  if (!plan) return {
+    ok: false, code: "INVALID_RESPONSE", planningFailure: "grounding",
+    message: "The visual plan could not be confirmed against the approved transcript.",
+  };
+  return { ok: true, data: { ...plan, scenes: normalizeSceneTimings(plan.scenes, input.durationSec) } };
 }
 
 interface SceneImageInput {
@@ -917,6 +918,9 @@ async function renderSceneImage(
   diagnostics?: IllustrationDiagnostics,
 ): Promise<SceneImageResult> {
   const prompt = buildWatercolorPrompt(input);
+  if (cfg.imageProvider === "cloudflare" && /[\u0900-\u097f\u0c80-\u0cff]/u.test(prompt)) {
+    return { ok: false, code: "INVALID_INPUT", message: "An English visual description is needed for this scene. You can still play the story." };
+  }
   if (process.env["NODE_ENV"] === "development") {
     console.debug("[yaadein:scene-prompt]", {
       provider: cfg.imageProvider,

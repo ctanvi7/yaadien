@@ -142,7 +142,6 @@ it("treats Hindi as spoken language and preserves a fairy tale setting through p
   };
   const fetcher = vi
     .fn<typeof fetch>()
-    .mockResolvedValueOnce(Response.json({ supportedGenerationMethods: ["generateContent"] }))
     .mockResolvedValueOnce(
       Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(plan) }] } }] }),
     );
@@ -168,12 +167,12 @@ it("treats Hindi as spoken language and preserves a fairy tale setting through p
       ]),
     },
   });
-  const sent = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).contents[0].parts[0]
+  const sent = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).contents[0].parts[0]
     .text as string;
   expect(sent).toContain("Detected language: Hindi");
   expect(sent).toContain("Narration language never determines culture");
   expect(
-    JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).generationConfig.responseJsonSchema
+    JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).generationConfig.responseJsonSchema
       .properties.scenes.minItems,
   ).toBe(4);
   expect(sent).not.toContain("Indian watercolor storybook plan");

@@ -351,19 +351,19 @@ function StoryPlayback({ story }: { story: StoryItem }) {
           </button>
         </div>
 
-        {personal && story.scenes.some((scene) => scene.imagePrompt) && (
+        {personal && (
           <details
             className="mb-3 text-center text-xs text-forest"
             onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
           >
             <summary className="cursor-pointer font-medium">Advanced illustration options</summary>
-            <Link
+            {story.scenes.some((scene) => scene.imagePrompt) && <Link
               to="/processing"
               search={{ story: story.id }}
               className="mb-3 text-center text-xs font-medium text-forest underline"
             >
               Edit or retry illustrations
-            </Link>
+            </Link>}
             {advancedOpen && <IllustrationDiagnosticsPanel storyId={story.id} />}
           </details>
         )}
