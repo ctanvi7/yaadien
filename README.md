@@ -232,3 +232,28 @@ request until regenerated. Credentials, authorization headers and audio are
 excluded. Prompts can still contain story details, so keep debugging local
 and review the copied report before sharing. Reports are held only in the
 requesting tab's memory and disappear when it reloads or closes.
+
+### Verify the illustrated critical path
+
+With Docker and the server-side Gemini and Cloudflare variables from
+`.env.example` configured locally, run `docker compose up --build -d` and
+`docker compose ps`. Open `http://localhost:3000/record` and record one short
+non-private story describing Cinderella arriving at a palace, dancing with a
+prince, dropping a glass slipper, and wearing it beside the prince. Approve
+the transcript once. Follow the browser's `[yaadein:story]` events and
+`docker compose logs -f` for the corresponding Cloudflare job and page
+numbers. Check the saved page count, play the original voice, then reload
+and reopen from My Stories. Repeat keyless only for the bundled demo or a
+local audio-only story.
+
+An explicit planning HTTP 503 may retry once, within the original planning
+budget and any provider retry delay. A grounded local scene can still paint
+when planning fails. Pages without sufficient evidence keep neutral artwork.
+For Cloudflare, the initial HTTP request timeout is the lesser of
+`GEMINI_IMAGE_TIMEOUT_MS` and 60 seconds. The browser allows up to 90 seconds
+per page including transport and optional review, with the existing
+six-minute batch limit. A persisted queued batch can start after a reload.
+An already-started batch is not replayed automatically after a tab closes or
+reloads. Open the saved story and retry unfinished pages explicitly once the
+previous request has ended. Durable processing after tab closure would
+require a separate background worker.

@@ -1,4 +1,9 @@
-import type { SceneVisualSpec, StoryArtBible, StoryCharacter, TranscriptSegment } from "./gemini-types";
+import type {
+  SceneVisualSpec,
+  StoryArtBible,
+  StoryCharacter,
+  TranscriptSegment,
+} from "./gemini-types";
 
 const DB_NAME = "yaadein-media-v1";
 const DB_VERSION = 1;
@@ -80,6 +85,8 @@ export interface PersistedPersonalStory {
   groundedVisuals?: boolean;
   planning?: "pending" | "started" | "finished" | "failed";
   captionSegments?: TranscriptSegment[];
+  illustrationBatchStartedAt?: number;
+  illustrationState?: "queued" | "started" | "finished";
   planningSegments?: TranscriptSegment[] | undefined;
   scenes: PersistedSceneRecord[];
 }
@@ -301,15 +308,38 @@ export function completeStoryPlanning(
 ) {
   return patchSavedStory(id, (story) =>
     story.planning === "started"
-      ? { ...apply(story), planning: failed ? "failed" : "finished", planningSegments: undefined }
+      ? {
+          ...apply(story),
+          planning: failed ? "failed" : "finished",
+          illustrationState: "queued",
+          planningSegments: undefined,
+        }
       : null,
   );
 }
 
-export function claimAutomaticStoryImage(id: string, sceneId: string) {
+export function claimIllustrationBatch(id: string) {
+  return patchSavedStory(id, (story) =>
+    story.illustrationState === "queued"
+      ? { ...story, illustrationState: "started", illustrationBatchStartedAt: Date.now() }
+      : null,
+  );
+}
+
+export async function finishIllustrationBatch(id: string, startedAt: number) {
+  await patchSavedStory(id, (story) =>
+    story.illustrationState === "started" && story.illustrationBatchStartedAt === startedAt
+      ? { ...story, illustrationState: "finished" }
+      : null,
+  );
+}
+
+export function claimAutomaticStoryImage(id: string, sceneId: string, batchStartedAt: number) {
   return patchSavedStory(id, (story) => {
     const scene = story.scenes.find((entry) => entry.id === sceneId);
     if (
+      story.illustrationState !== "started" ||
+      story.illustrationBatchStartedAt !== batchStartedAt ||
       !scene ||
       scene.imageStatus !== "fallback" ||
       scene.manuallyRequested ||
@@ -353,7 +383,7 @@ export async function updatePersonalStoryScene(
   storyId: string,
   sceneId: string,
   patch: Partial<PersistedSceneRecord>,
-  automatic: boolean | "unstarted" = false,
+  automatic: boolean | number | "unstarted" = false,
 ): Promise<boolean> {
   const updated = await patchSavedStory(storyId, (story) => {
     const scene = story.scenes.find((entry) => entry.id === sceneId);
@@ -363,6 +393,7 @@ export async function updatePersonalStoryScene(
         (scene.manuallyRequested ||
           scene.imageCorrection ||
           scene.imageBlob ||
+          (typeof automatic === "number" && scene.automaticImageStartedAt !== automatic) ||
           scene.imageStatus !== (automatic === "unstarted" ? "fallback" : "generating")))
     )
       return null;

@@ -398,10 +398,9 @@ async function postGenerateContent(
     const delay = Math.max(500 * 2 ** (attempt - 1), result.retryAfterMs);
     // Image retries are limited to explicit rate-limit/unavailable rejections.
     // A lost response or deadline may mean the provider already painted the image.
-    // A rate-limit rejection with explicit retry advice is the only planning
-    // retry. A timeout, lost response or gateway failure might have been billed.
+    // Retry only explicit temporary rejections for planning. A timeout or lost response can still have reached Gemini.
     const canRetry = operation === "scene planning"
-      ? status === 429 && rejected && result.retryAfterMs > 0 && attempt === 1
+      ? rejected && attempt === 1 && (status === 503 || (status === 429 && result.retryAfterMs > 0))
       : operation === "transcription"
         ? status === 503 && rejected && attempt < 3
         : (rejected || transientText) && attempt < 3;
@@ -995,6 +994,8 @@ async function renderSceneImage(
           apiToken: cfg.cloudflareApiToken,
           timeoutMs,
           steps: cfg.cloudflareImageSteps,
+          job: input.storyId,
+          page: input.sceneIndex + 1,
         },
         description,
         fetchImpl,

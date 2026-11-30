@@ -92,18 +92,24 @@ export function localVisualSpec(beat: string): SceneVisualSpec | undefined {
       towerDescription,
     );
   }
-  if (
-    cinderella &&
-    prince &&
-    has(/\bglass slipper\b|काँच की जूती|कांच की जूती/iu) &&
-    has(/\b(?:puts on|wears)\b|पहन/iu)
-  ) {
-    return make(
-      "Cinderella and the prince",
-      "Cinderella wears the glass slipper",
-      ["glass slipper"],
-      "",
-    );
+  if (cinderella) {
+    const palace = has(/\b(?:palace|castle)\b|महल|ಅರಮನೆ/iu);
+    const ballroom = has(/\bballroom\b|नृत्य कक्ष/iu);
+    const setting = ballroom ? "Ballroom" : palace ? "Palace" : "";
+    const slipper = has(/\bglass slippers?\b|क[ााँं]च की जूती|ಗಾಜಿನ ಚಪ್ಪಲಿ/iu);
+    if (slipper && has(/\b(?:drops?|loses?|left behind)\b|जूती (?:गिर|छूट)|ಚಪ್ಪಲಿ ಬಿದ್ದ/iu)) {
+      return make("Cinderella", "Cinderella loses a glass slipper", ["glass slipper"], setting);
+    }
+    if (slipper && has(/\b(?:puts on|wears|tries on)\b|पहन|ಧರಿಸ/iu)) {
+      return make(prince ? "Cinderella and the prince" : "Cinderella",
+        "Cinderella wears the glass slipper", ["glass slipper"], setting);
+    }
+    if (prince && has(/\bdanc(?:es|ed|ing)\b|नाच|नृत्य|ನೃತ್ಯ/iu)) {
+      return make("Cinderella and the prince", "Cinderella dances with the prince", [], setting);
+    }
+    if (palace && has(/\b(?:arrives?|arrived|enters?|entered|reaches?|reached)\b|पहुँच|पहुंच|प्रवेश|ತಲುಪ/iu)) {
+      return make("Cinderella", "Cinderella arrives at the palace", [], setting);
+    }
   }
   if (
     has(/\b(?:grandmother|ajji)\b|दादी|ಅಜ್ಜಿ/iu) &&
