@@ -1,3 +1,4 @@
+import { fallbackStoryTitle, storyLanguage } from "./story-language";
 import { base64ToBlob } from "./audio-utils";
 import { localVisualSpec, splitLocalStoryBeats } from "./local-visual-plan";
 import type {
@@ -14,12 +15,8 @@ import type {
 } from "./media-db";
 
 export const TRANSCRIPTION_DEADLINE_MS = 12_000;
-export const WATERCOLOR_PLACEHOLDERS = [
-  "/illustrations/storybook-cottage.png",
-  "/illustrations/banyan-tree.png",
-  "/illustrations/mango-grove.png",
-  "/illustrations/scene-lantern-evening.png",
-];
+export const PERSONAL_PLACEHOLDER = "/illustrations/unpainted-page.svg";
+export const WATERCOLOR_PLACEHOLDERS = Array<string>(4).fill(PERSONAL_PLACEHOLDER);
 
 class DeadlineError extends Error {}
 
@@ -40,7 +37,7 @@ export async function withinDeadline<T>(request: Promise<T>, ms: number): Promis
   }
 }
 
-export async function getTranscriptForReview<T extends { ok: boolean; message?: string }>(
+export async function getTranscriptForReview<T extends { ok: boolean; message?: string; code?: string }>(
   request: Promise<T>,
   ms = TRANSCRIPTION_DEADLINE_MS,
 ) {
@@ -50,11 +47,13 @@ export async function getTranscriptForReview<T extends { ok: boolean; message?: 
     return {
       mode: "manual" as const,
       message: result.message ?? "Automatic transcription is unavailable.",
+      retryable: result.code === "INVALID_RESPONSE",
     };
   } catch {
     return {
       mode: "manual" as const,
-      message: "Automatic transcription could not finish. Your original recording is still saved.",
+      message: "Automatic transcription did not finish.",
+      retryable: false,
     };
   }
 }
@@ -71,11 +70,11 @@ type StoryDraft = Pick<
   | "facts"
 > & { segments?: PersistedDraftRecord["segments"] };
 
-function fallbackPlan(transcript: string, duration: number): ScenePlanPayload {
+function fallbackPlan(transcript: string, duration: number, language: string): ScenePlanPayload {
   const words = transcript.trim().split(/\s+/);
   const beats = splitLocalStoryBeats(transcript);
   return {
-    title: words.slice(0, 7).join(" ").slice(0, 90),
+    title: fallbackStoryTitle(transcript, language),
     era: "Family Memory",
     tags: ["Family Memory"],
     visualGuide: "Keep only the people, action, objects and setting described in the scene.",
@@ -100,13 +99,6 @@ function fallbackPlan(transcript: string, duration: number): ScenePlanPayload {
   };
 }
 
-function storyLanguage(text: string, hint: string) {
-  if (!/^(Auto Detect|Original speech)$/i.test(hint)) return hint;
-  const hindi = /[\u0900-\u097f]/u.test(text);
-  const kannada = /[\u0c80-\u0cff]/u.test(text);
-  return hindi && !kannada ? "Hindi" : kannada && !hindi ? "Kannada" : "Original speech";
-}
-
 export async function openApprovedStorybook(
   draft: StoryDraft,
   id: string,
@@ -120,12 +112,13 @@ export async function openApprovedStorybook(
   const approvedTranscript = draft.approvedTranscript?.trim() || verbatimTranscript.trim();
   if (!approvedTranscript) throw new Error("An approved transcript is required.");
   const duration = draft.durationSec;
-  const plan = fallbackPlan(approvedTranscript, duration);
+  const language = storyLanguage(approvedTranscript, draft.detectedLanguage);
+  const plan = fallbackPlan(approvedTranscript, duration, language);
   const story: PersistedPersonalStory = {
     id,
     title: plan.title,
     storyteller: "Family Elder",
-    language: storyLanguage(approvedTranscript, draft.detectedLanguage),
+    language,
     era: plan.era,
     durationSec: duration,
     summary: draft.summary ?? approvedTranscript.slice(0, 350),
@@ -160,6 +153,9 @@ export async function openApprovedStorybook(
 export function applyBackgroundPlan(story: PersistedPersonalStory, plan: ScenePlanPayload) {
   return {
     ...story,
+    title: plan.title.trim().replace(/\s+/g, " ").length <= 65
+      && plan.title.trim().split(/\s+/).length <= 12 && !/[.…]$/u.test(plan.title.trim())
+      ? plan.title.trim() || story.title : story.title,
     visualGuide: plan.visualGuide,
     scenes: story.scenes.map((scene, index) => {
       if (

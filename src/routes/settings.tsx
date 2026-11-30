@@ -6,7 +6,7 @@ import { BottomNav, StorybookShell } from "@/components/StorybookChrome";
 import { Switch } from "@/components/ui/switch";
 import { useStorybook } from "@/lib/storybook-store";
 
-const STORYTELLER_LANGUAGES = ["Kannada", "Hindi", "Tamil", "Telugu", "English"] as const;
+const STORYTELLER_LANGUAGES = ["Auto Detect", "Kannada", "Hindi", "Tamil", "Telugu", "English"] as const;
 
 export const Route = createFileRoute("/settings")({
   head: () => ({
@@ -55,13 +55,13 @@ function SettingsScreen() {
           </h2>
 
           <label className="storybook-card flex items-center justify-between rounded-xl px-4 py-3 text-sm">
-            <span className="text-muted-foreground">Original:</span>
+            <span className="text-muted-foreground">New recording language hint</span>
             <select
-              aria-label="Original storyteller language"
-              value={settings.originalLanguage}
+              aria-label="New recording language hint"
+              value={settings.selectedInputLanguage}
               onChange={(e) => {
-                updateSettings({ originalLanguage: e.target.value });
-                toast.success(`Storyteller language set to ${e.target.value}`);
+                updateSettings({ selectedInputLanguage: e.target.value });
+                toast.success(`Recording language hint set to ${e.target.value}`);
               }}
               className="bg-transparent font-medium text-ink focus:outline-none"
             >
@@ -73,39 +73,13 @@ function SettingsScreen() {
             </select>
           </label>
 
-          <label className="storybook-card flex items-center justify-between rounded-xl px-4 py-3 text-sm">
-            <span className="text-muted-foreground">Translation:</span>
-            <select
-              aria-label="Translation language"
-              value={settings.translationLanguage}
-              onChange={(e) => {
-                updateSettings({ translationLanguage: e.target.value });
-                toast.success(`Translation language set to ${e.target.value}`);
-              }}
-              className="bg-transparent font-medium text-ink focus:outline-none"
-            >
-              {STORYTELLER_LANGUAGES.map((lang) => (
-                <option key={lang} value={lang}>
-                  {lang}
-                </option>
-              ))}
-            </select>
-          </label>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            The hint applies to new recordings. Saved stories keep their own language. When a caption translation is available, you can switch between the original and English in the player.
+          </p>
         </section>
 
         {/* Elder-friendly Playback Toggles */}
         <section aria-label="Playback preferences" className="mt-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <label htmlFor="toggle-screen-off" className="text-sm font-medium text-ink">
-              Screen-off audio mode
-            </label>
-            <Switch
-              id="toggle-screen-off"
-              checked={settings.screenOffAudio}
-              onCheckedChange={(checked) => updateSettings({ screenOffAudio: checked })}
-            />
-          </div>
-
           <div className="flex items-center justify-between">
             <label htmlFor="toggle-animations" className="text-sm font-medium text-ink">
               Gentle animations
@@ -119,7 +93,7 @@ function SettingsScreen() {
 
           <div className="flex items-center justify-between">
             <label htmlFor="toggle-autoplay" className="text-sm font-medium text-ink">
-              Auto-play stories
+              Auto-play bundled samples
             </label>
             <Switch
               id="toggle-autoplay"
@@ -156,8 +130,7 @@ function SettingsScreen() {
 
           {openInfo === "sharing" && (
             <p className="py-3 text-xs leading-relaxed text-muted-foreground">
-              Stories are shared only within your private family circle (Ajji, Ajja, Amma, Appa,
-              and Little Explorer). Local demo mode keeps all stories on this device.
+              Personal stories are stored in this browser. Family collections do not sync to other devices.
             </p>
           )}
 
@@ -175,8 +148,7 @@ function SettingsScreen() {
 
           {openInfo === "privacy" && (
             <p className="py-3 text-xs leading-relaxed text-muted-foreground">
-              Original voice recordings are never altered and remain your family’s private
-              heirloom. No external AI services are connected in this preview.
+              Your original recordings are saved in this browser. When you request AI transcription or illustrations, the app sends the material needed for that request to the configured provider.
             </p>
           )}
         </section>

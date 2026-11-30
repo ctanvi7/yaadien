@@ -42,7 +42,7 @@ function LittleExplorerScreen() {
             Hello, Little Explorer!
             <Sprout className="ml-1.5 inline h-5 w-5 text-sage" />
           </h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">Stories from your family</p>
+          <p className="mt-0.5 text-sm text-muted-foreground">Family collections on this device</p>
         </div>
         <div className="h-14 w-14 shrink-0 overflow-hidden rounded-full border-2 border-mustard/70 shadow-sm">
           <img
