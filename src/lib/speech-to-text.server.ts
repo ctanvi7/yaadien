@@ -62,7 +62,10 @@ export async function transcribeWithCompatibleProvider(input: {
   }
   return {
     ok: false,
-    code: outcome === "TIMEOUT" ? "UPSTREAM_TIMEOUT" : "UPSTREAM_ERROR",
+    code: outcome === "TIMEOUT" ? "UPSTREAM_TIMEOUT"
+      : status === 429 ? "TRANSCRIPTION_RATE_LIMITED"
+      : status === 503 ? "TRANSCRIPTION_UNAVAILABLE"
+      : "UPSTREAM_ERROR",
     message: `The configured speech service could not transcribe this recording${status && status >= 400 ? ` (HTTP ${status})` : ""}. Your recording is saved. Enter the transcript manually or try again.`,
   };
 }

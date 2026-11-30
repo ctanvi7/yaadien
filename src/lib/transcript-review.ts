@@ -1,3 +1,5 @@
+import type { PersistedDraftRecord } from "./media-db";
+
 export const MAX_TRANSCRIPT_LENGTH = 20_000;
 
 export function prepareTranscriptReview(value: string) {
@@ -12,4 +14,24 @@ export function prepareTranscriptReview(value: string) {
     segments: [],
     corrected: false,
   };
+}
+
+export function canStartTranscription(
+  draft: PersistedDraftRecord,
+  recordedAt: string,
+  retry: boolean,
+) {
+  return (
+    draft.recordedAt === recordedAt &&
+    !draft.verbatimTranscript &&
+    (!draft.transcriptionState || (retry && draft.transcriptionState === "settled"))
+  );
+}
+
+export function canSaveAutomaticTranscript(draft: PersistedDraftRecord, recordedAt: string) {
+  return (
+    draft.recordedAt === recordedAt &&
+    draft.transcriptionState === "started" &&
+    !draft.verbatimTranscript
+  );
 }

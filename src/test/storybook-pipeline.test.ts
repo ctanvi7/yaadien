@@ -28,7 +28,7 @@ describe("deadline-safe storybook", () => {
   it("offers manual review after a transcription timeout or provider failure", async () => {
     vi.useFakeTimers();
     const request = getTranscriptForReview(new Promise<never>(() => {}));
-    await vi.advanceTimersByTimeAsync(12_000);
+    await vi.advanceTimersByTimeAsync(45_000);
     await expect(request).resolves.toMatchObject({ mode: "manual" });
     await expect(
       getTranscriptForReview(Promise.resolve({ ok: false, message: "Provider unavailable" })),

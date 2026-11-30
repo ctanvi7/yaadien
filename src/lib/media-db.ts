@@ -27,6 +27,7 @@ export interface PersistedDraftRecord {
   fileName?: string;
   detectedLanguage: string;
   recordedAt: string;
+  transcriptionState?: "started" | "settled" | "manual";
   verbatimTranscript?: string;
   approvedTranscript?: string;
   englishTranslation?: string;
@@ -138,6 +139,25 @@ export async function saveDraftMedia(
   const record: PersistedDraftRecord = { ...draft, id: CURRENT_DRAFT_KEY };
   await runTx(DRAFTS_STORE, "readwrite", (store) => store.put(record));
   return record;
+}
+
+export async function patchDraftMedia(
+  patch: Partial<Omit<PersistedDraftRecord, "id">>,
+  allowed: (draft: PersistedDraftRecord) => boolean,
+): Promise<PersistedDraftRecord | null> {
+  let saved: PersistedDraftRecord | null = null;
+  await runTx(DRAFTS_STORE, "readwrite", (store) => {
+    const request = store.get(CURRENT_DRAFT_KEY);
+    request.addEventListener("success", () => {
+      const draft = request.result as PersistedDraftRecord | undefined;
+      if (draft && allowed(draft)) {
+        saved = { ...draft, ...patch };
+        store.put(saved);
+      }
+    });
+    return request;
+  });
+  return saved;
 }
 
 export async function loadDraftMedia(): Promise<PersistedDraftRecord | null> {

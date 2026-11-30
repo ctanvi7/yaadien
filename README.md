@@ -62,6 +62,14 @@ The request sends only the original compressed audio and a short verbatim
 transcription instruction. It validates the audio container from its bytes
 and leaves the saved original untouched.
 
+The browser waits for the configured server budget, including up to five seconds
+of Gemini model validation, any configured alternate speech-provider allowance,
+and ten seconds for transport. With only Gemini and default settings, the
+browser waits up to 45 seconds after sending the request. A reload never
+automatically repeats a request already started for that saved recording.
+Manual entry remains available during transcription and takes precedence over
+a later automatic result.
+
 A model lookup verifies access to metadata. A successful lookup does not
 verify audio transcription. Server logs include the request body size, time
 to response headers and total duration. A timeout with no response headers
