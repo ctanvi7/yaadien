@@ -1,3 +1,4 @@
+import type { PersistedSceneRecord } from "./media-db";
 import type { PlanningDiagnostic, SceneVisualSpec } from "./gemini-types";
 
 export interface IllustrationDiagnostics {
@@ -96,6 +97,7 @@ export function getEmptyIllustrationDiagnostics() {
 export function formatIllustrationDiagnostics(
   reports: readonly IllustrationDiagnostics[],
   planning?: PlanningDiagnostic,
+  savedScenes: readonly PersistedSceneRecord[] = [],
 ) {
   const explanations = {
     "not-configured": "Scene planning was unavailable or disabled.",
@@ -111,17 +113,21 @@ export function formatIllustrationDiagnostics(
   };
   return JSON.stringify(
     {
-      planning: planning?.outcome === "fallback"
-        ? { ...planning, explanation: explanations[planning.category] }
-        : planning ?? { outcome: "No planning request captured in this tab" },
-      scenes: Array.from(
-        { length: 4 },
-        (_, sceneIndex) =>
-          reports.find((report) => report.sceneIndex === sceneIndex) ?? {
+      planning:
+        planning?.outcome === "fallback"
+          ? { ...planning, explanation: explanations[planning.category] }
+          : (planning ?? { outcome: "No planning request captured in this tab" }),
+      scenes: Array.from({ length: 4 }, (_, sceneIndex) => {
+        const saved = savedScenes[sceneIndex];
+        return {
+          ...(reports.find((report) => report.sceneIndex === sceneIndex) ?? {
             sceneIndex,
             outcome: "No request captured in this tab",
-          },
-      ),
+          }),
+          ...(saved ? { savedStatus: saved.imageStatus } : {}),
+          ...(saved?.imageAttempt ? { automaticAttempt: saved.imageAttempt } : {}),
+        };
+      }),
     },
     null,
     2,

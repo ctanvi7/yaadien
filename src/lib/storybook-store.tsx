@@ -359,7 +359,7 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
       storyId: string,
       sceneId: string,
       patch: Partial<PersistedSceneRecord>,
-      automatic = false,
+      automatic: boolean | "unstarted" = false,
     ) => {
       if (!(await updatePersonalStoryScene(storyId, sceneId, patch, automatic))) return;
       const image =
@@ -445,7 +445,6 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
                 },
           ),
         );
-        if (!status?.imageConfigured) return;
         await illustrateStorybook(
           saved,
           async (scene, sceneIndex) => {
@@ -464,8 +463,10 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
             recordIllustrationDiagnostics(id, result.diagnostics);
             return result;
           },
-          (sceneId, patch) => patchPersonalStoryScene(id, sceneId, patch, true),
+          (sceneId, patch, unstarted) =>
+            patchPersonalStoryScene(id, sceneId, patch, unstarted ? "unstarted" : true),
           async (sceneId) => Boolean(await claimAutomaticStoryImage(id, sceneId)),
+          Boolean(status?.imageConfigured),
         );
       }),
     [patchPersonalStoryScene],

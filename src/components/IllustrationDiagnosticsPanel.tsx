@@ -1,4 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { loadPersonalStoryById, type PersistedSceneRecord } from "@/lib/media-db";
+import { isIllustratingStory } from "@/lib/storybook-pipeline";
 import { getAiStatusFn } from "@/lib/gemini.functions";
 import {
   formatIllustrationDiagnostics,
@@ -11,6 +13,7 @@ import {
 export function IllustrationDiagnosticsPanel({ storyId }: { storyId: string }) {
   const [enabled, setEnabled] = useState(false);
   const [copyStatus, setCopyStatus] = useState("");
+  const [savedScenes, setSavedScenes] = useState<PersistedSceneRecord[]>([]);
   const reports = useSyncExternalStore(
     subscribeToIllustrationDiagnostics,
     () => getIllustrationDiagnostics(storyId),
@@ -32,13 +35,33 @@ export function IllustrationDiagnosticsPanel({ storyId }: { storyId: string }) {
       cancelled = true;
     };
   }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function load() {
+      const active = isIllustratingStory(storyId);
+      const story = await loadPersonalStoryById(storyId);
+      if (cancelled) return;
+      setSavedScenes(story?.scenes ?? []);
+      if (active) timer = setTimeout(() => void load(), 1000);
+    }
+    void load();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [enabled, reports, storyId]);
   if (!enabled) return null;
 
-  const text = formatIllustrationDiagnostics(reports, planning);
+  const text = formatIllustrationDiagnostics(reports, planning, savedScenes);
   return (
     <section aria-label="Illustration diagnostics" className="mt-3 space-y-2 text-left">
       <h3 className="font-medium">Illustration diagnostics</h3>
-      <p>Captured in this tab only. Prompts may contain private story details.</p>
+      <p>
+        Prompt details are captured in this tab and may include private story details. Page outcomes
+        are read from saved progress.
+      </p>
       <button
         type="button"
         className="rounded border border-current px-2 py-1"
