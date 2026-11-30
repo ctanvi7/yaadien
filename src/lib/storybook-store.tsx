@@ -11,6 +11,7 @@ import {
 import {
   claimAutomaticStoryImage,
   claimStoryPlanning,
+  deletePersonalStory,
   completeStoryPlanning,
   clearDraftMedia,
   loadDraftMedia,
@@ -88,6 +89,7 @@ interface StorybookContextValue {
   draft: RecordedDraft | null;
   draftReady: boolean;
   toggleFavorite: (storyId: string) => void;
+  removePersonalStory: (storyId: string) => Promise<void>;
   updateSettings: (patch: Partial<StorybookSettings>) => void;
   saveDraft: (draft: Omit<PersistedDraftRecord, "id"> | null) => Promise<void>;
   patchDraft: (patch: Partial<Omit<PersistedDraftRecord, "id">>) => Promise<void>;
@@ -310,6 +312,16 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
     [personalStories],
   );
 
+  const removePersonalStory = useCallback(async (storyId: string) => {
+    // Demo books are bundled assets and cannot be deleted.
+    if (!personalStories.some((story) => story.id === storyId)) {
+      throw new Error("Only personally saved stories can be deleted.");
+    }
+    await deletePersonalStory(storyId);
+    // Reload and revoke object URLs so deleted recordings and paintings are not kept in memory.
+    setHydratedPersonalRecords(await loadPersonalStories());
+  }, [personalStories, setHydratedPersonalRecords]);
+
   const updateSettings = useCallback((patch: Partial<StorybookSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   }, []);
@@ -509,6 +521,7 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
         draft,
         draftReady,
         toggleFavorite,
+        removePersonalStory,
         updateSettings,
         saveDraft,
         patchDraft,
