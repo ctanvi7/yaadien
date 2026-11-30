@@ -82,6 +82,9 @@ export function StorybookPreparation({ storyId }: { storyId: string }) {
                   ? "Planning four watercolor pages from your story."
                   : `${snapshot?.progress.ready ?? 0} of 4 watercolor pages saved.`}
           </p>
+          {snapshot && (stopped || planningFailed || pageFailed) && (
+            <p className="mt-2 text-sm text-ink/80">{snapshot.progress.ready} of 4 watercolor pages saved.</p>
+          )}
         </div>
         {!missing && (
           <ol aria-label="Watercolor page progress" className="grid w-full grid-cols-4 gap-2">

@@ -3,8 +3,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { StorybookPreparation } from "@/components/StorybookPreparation";
 import type { PersistedPersonalStory } from "@/lib/media-db";
 
-const { navigate, load, active } = vi.hoisted(() => ({
+const { navigate, load, active, open } = vi.hoisted(() => ({
   navigate: vi.fn(async () => {}),
+  open: vi.fn(),
   load: vi.fn(),
   active: vi.fn(),
 }));
@@ -12,7 +13,15 @@ const { navigate, load, active } = vi.hoisted(() => ({
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigate,
   Link: ({ children }: { children: React.ReactNode }) => (
-    <a href="/stories/test/play">{children}</a>
+    <a
+      href="/stories/test/play"
+      onClick={(event) => {
+        event.preventDefault();
+        open();
+      }}
+    >
+      {children}
+    </a>
   ),
 }));
 vi.mock("@/lib/storybook-store", () => ({ useStorybook: () => ({ storiesReady: true }) }));
@@ -75,6 +84,10 @@ it("offers early opening after 20 seconds while a two-page book is still paintin
   expect(screen.queryByText("Keep waiting")).toBeNull();
   expect(screen.getByText("Open storybook now")).toBeTruthy();
   expect(navigate).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("link", { name: "Open storybook now" }));
+  expect(open).toHaveBeenCalledOnce();
+  expect(active()).toBe(true);
+  expect(screen.getByText("2 of 4 watercolor pages saved.")).toBeTruthy();
 });
 
 it("immediately offers the saved story when generation stopped or a refresh interrupted it", async () => {

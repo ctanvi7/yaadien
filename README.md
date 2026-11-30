@@ -192,7 +192,11 @@ visual quality, latency, and usage need an account-authorized live run.
 
 The painting screen lets the storyteller open the player early with
 watercolor placeholders. Advanced illustration editing remains available
-from the player. The automatic batch stops starting new pages after two minutes.
+from the player. The automatic batch reserves up to 90 seconds per sequential
+page, including review and transport, for an overall six-minute safety limit.
+You can open the saved audio story after 20 seconds while painting continues.
+Quota, interrupted requests, and exhausted budgets leave unfinished pages
+available for manual retry. The app does not repeat uncertain requests.
 
 Set `ILLUSTRATION_QUALITY_CHECK=true` on the server to try Gemini review of
 generated Cloudflare images against their approved scene fields. It is off by

@@ -1017,7 +1017,9 @@ function ProcessingWorkflow() {
                     <p className="text-[11px] text-muted-foreground">
                       {scene.imageStatus === "ready"
                         ? "Illustration ready"
-                        : scene.imageError || "Illustration pending · audio story available"}
+                        : scene.imageError || (isIllustratingStory(createdStory.id)
+                          ? "Painting in progress · audio story available"
+                          : "Illustration unfinished · audio story available")}
                     </p>
                   </div>
                   <div className="flex shrink-0 flex-col gap-1">
@@ -1034,7 +1036,7 @@ function ProcessingWorkflow() {
                         Retry
                       </button>
                     )}
-                    {scene.imagePrompt && (
+                    {(scene.imagePrompt || scene.imageStatus === "failed") && (
                       <button
                         type="button"
                         disabled={retryingSceneId !== null}

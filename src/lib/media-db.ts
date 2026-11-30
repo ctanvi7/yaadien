@@ -6,6 +6,16 @@ const DRAFTS_STORE = "drafts";
 const STORIES_STORE = "stories";
 const CURRENT_DRAFT_KEY = "current";
 
+export const IMAGE_REQUEST_BUDGET_MS = 90_000;
+
+export interface ImageAttempt {
+  outcome: string;
+  requestDispatched: boolean;
+  elapsedMs: number;
+  batchElapsedMs: number;
+  batchBudgetMs: number;
+}
+
 export type SceneImageStatus = "ready" | "generating" | "failed" | "fallback";
 
 export interface PersistedDraftRecord {
@@ -43,6 +53,7 @@ export interface PersistedSceneRecord {
   imageBlob?: Blob;
   imageMimeType?: string;
   imageError?: string;
+  imageAttempt?: ImageAttempt;
 }
 
 export interface PersistedPersonalStory {
@@ -295,7 +306,7 @@ export function markManualStoryImage(id: string, sceneId: string) {
     if (
       !scene ||
       (scene.imageStatus === "generating" &&
-        Date.now() - (scene.automaticImageStartedAt ?? 0) < 120_000)
+        Date.now() - (scene.automaticImageStartedAt ?? 0) < IMAGE_REQUEST_BUDGET_MS)
     )
       return null;
     return {
@@ -315,11 +326,18 @@ export async function updatePersonalStoryScene(
   storyId: string,
   sceneId: string,
   patch: Partial<PersistedSceneRecord>,
-  automatic = false,
+  automatic: boolean | "unstarted" = false,
 ): Promise<boolean> {
   const updated = await patchSavedStory(storyId, (story) => {
     const scene = story.scenes.find((entry) => entry.id === sceneId);
-    if (!scene || (automatic && (scene.manuallyRequested || scene.imageStatus !== "generating")))
+    if (
+      !scene ||
+      (automatic &&
+        (scene.manuallyRequested ||
+          scene.imageCorrection ||
+          scene.imageBlob ||
+          scene.imageStatus !== (automatic === "unstarted" ? "fallback" : "generating")))
+    )
       return null;
     return {
       ...story,

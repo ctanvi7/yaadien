@@ -6,6 +6,7 @@ import type {
   ScenePlanPayload,
   ScenePlanResult,
 } from "./gemini-types";
+import { IMAGE_REQUEST_BUDGET_MS } from "./media-db";
 import type {
   PersistedDraftRecord,
   PersistedPersonalStory,
@@ -262,49 +263,131 @@ export function isIllustratingStory(id: string) {
   return activeIllustrations.has(id);
 }
 
+const BATCH_STOP_CODES = new Set([
+  "AI_NOT_CONFIGURED",
+  "IMAGE_RATE_LIMITED",
+  "IMAGE_QUOTA_EXHAUSTED",
+  "IMAGE_BUSY",
+]);
+
 export async function illustrateStorybook(
   story: PersistedPersonalStory,
   generate: (scene: PersistedSceneRecord, index: number) => Promise<SceneImageResult>,
-  saveScene: (id: string, patch: Partial<PersistedSceneRecord>) => Promise<void>,
+  saveScene: (
+    id: string,
+    patch: Partial<PersistedSceneRecord>,
+    unstarted?: boolean,
+  ) => Promise<void>,
   claimScene?: (id: string) => Promise<boolean>,
+  imageAvailable = true,
 ) {
   if (isIllustratingStory(story.id)) return;
   activeIllustrations.add(story.id);
-  const deadline = Date.now() + 120_000;
+  const batchStarted = Date.now();
+  // Reserve one full request window per page. The browser window includes
+  // provider timeout, optional review/repair and time to return the result.
+  const batchBudgetMs = 4 * IMAGE_REQUEST_BUDGET_MS;
+  const deadline = batchStarted + batchBudgetMs;
+  let stop: string | undefined = imageAvailable ? undefined : "AI_NOT_CONFIGURED";
   try {
     for (const [index, scene] of story.scenes.entries()) {
-      if (Date.now() >= deadline) break;
-      if (scene.imageStatus === "ready" || !scene.imagePrompt) continue;
+      if (
+        scene.imageStatus !== "fallback" ||
+        scene.imageBlob ||
+        scene.manuallyRequested ||
+        scene.imageCorrection
+      )
+        continue;
+      const attempt = (outcome: string, started?: number) => ({
+        outcome,
+        requestDispatched: started !== undefined,
+        elapsedMs: started === undefined ? 0 : Date.now() - started,
+        batchElapsedMs: Date.now() - batchStarted,
+        batchBudgetMs,
+      });
+      const skip = !scene.imagePrompt
+        ? "NO_SCENE_PROMPT"
+        : (stop ?? (Date.now() >= deadline ? "BATCH_BUDGET_EXHAUSTED" : undefined));
+      if (skip) {
+        await saveScene(
+          scene.id,
+          {
+            imageStatus: "failed",
+            imageError:
+              skip === "NO_SCENE_PROMPT"
+                ? "This page needs an illustration description. Your original audio is ready."
+                : "This page wasn’t sent for painting. Your original audio is ready.",
+            imageAttempt: attempt(skip),
+          },
+          true,
+        ).catch(() => {});
+        continue;
+      }
+
+      let started: number | undefined;
+      let claimed = false;
+      let resultReceived = false;
       try {
         if (claimScene) {
           if (!(await claimScene(scene.id))) continue;
         } else {
           await saveScene(scene.id, { imageStatus: "generating" });
         }
-        const result = await generate(scene, index);
-        if (result.ok) {
+        claimed = true;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          stop = "BATCH_BUDGET_EXHAUSTED";
           await saveScene(scene.id, {
-            imageStatus: "ready",
-            imageBlob: base64ToBlob(result.imageBase64, result.mimeType),
-            imageMimeType: result.mimeType,
-            imageError: "",
+            imageStatus: "failed",
+            imageError: "Painting time ran out. Your original audio is ready.",
+            imageAttempt: attempt(stop),
           });
           continue;
         }
-        await saveScene(scene.id, { imageStatus: "failed", imageError: result.message });
-        if (
-          [
-            "AI_NOT_CONFIGURED",
-            "IMAGE_RATE_LIMITED",
-            "IMAGE_QUOTA_EXHAUSTED",
-            "IMAGE_BUSY",
-          ].includes(result.code)
-        )
-          break;
-      } catch {
-        await saveScene(scene.id, { imageStatus: "failed" }).catch(() => {});
-        // The saved placeholder remains playable.
-        break;
+        started = Date.now();
+        const result = await withinDeadline(
+          generate(scene, index),
+          Math.min(remaining, IMAGE_REQUEST_BUDGET_MS),
+        );
+        resultReceived = true;
+        if (result.ok) {
+          const imageBlob = base64ToBlob(result.imageBase64, result.mimeType);
+          if (!imageBlob.size) throw new Error("Empty illustration");
+          await saveScene(scene.id, {
+            imageStatus: "ready",
+            imageBlob,
+            imageMimeType: result.mimeType,
+            imageError: "",
+            imageAttempt: attempt("READY", started),
+          });
+          continue;
+        }
+        if (BATCH_STOP_CODES.has(result.code)) stop = result.code;
+        await saveScene(scene.id, {
+          imageStatus: "failed",
+          imageError: result.message,
+          imageAttempt: attempt(result.code, started),
+        });
+      } catch (error) {
+        const outcome =
+          error instanceof DeadlineError
+            ? Date.now() >= deadline
+              ? "BATCH_BUDGET_EXHAUSTED"
+              : "CLIENT_IMAGE_TIMEOUT"
+            : resultReceived || !claimed
+              ? "IMAGE_SAVE_FAILED"
+              : "IMAGE_REQUEST_INTERRUPTED";
+        // Avoid starting another page when the previous server call could still be running.
+        stop = outcome;
+        await saveScene(
+          scene.id,
+          {
+            imageStatus: "failed",
+            imageError: "Painting was interrupted. Your original audio is ready.",
+            imageAttempt: attempt(outcome, started),
+          },
+          !claimed,
+        ).catch(() => {});
       }
     }
   } finally {

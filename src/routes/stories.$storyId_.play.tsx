@@ -391,7 +391,7 @@ function StoryPlayback({ story }: { story: StoryItem }) {
             onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
           >
             <summary className="cursor-pointer font-medium">Advanced illustration options</summary>
-            {story.scenes.some((scene) => scene.imagePrompt) && <Link
+            {story.scenes.some((scene) => scene.imagePrompt || scene.imageStatus === "failed") && <Link
               to="/processing"
               search={{ story: story.id }}
               className="mb-3 text-center text-xs font-medium text-forest underline"
