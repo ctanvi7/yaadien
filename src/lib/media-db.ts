@@ -167,6 +167,11 @@ export async function savePersonalStory(story: PersistedPersonalStory): Promise<
   await runTx(STORIES_STORE, "readwrite", (store) => store.put(story));
 }
 
+/** Delete the entire personal story record, including its recorded audio and image blobs. */
+export async function deletePersonalStory(id: string): Promise<void> {
+  await runTx(STORIES_STORE, "readwrite", (store) => store.delete(id));
+}
+
 export async function savePersonalStoryIfAbsent(story: PersistedPersonalStory) {
   const existing = await runTx(STORIES_STORE, "readwrite", (store) => {
     const request = store.get(story.id);
