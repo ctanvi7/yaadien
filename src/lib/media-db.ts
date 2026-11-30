@@ -1,4 +1,4 @@
-import type { SceneVisualSpec, TranscriptSegment } from "./gemini-types";
+import type { SceneVisualSpec, StoryArtBible, StoryCharacter, TranscriptSegment } from "./gemini-types";
 
 const DB_NAME = "yaadein-media-v1";
 const DB_VERSION = 1;
@@ -74,6 +74,8 @@ export interface PersistedPersonalStory {
   approvedTranscript: string;
   facts: string[];
   visualGuide: string;
+  artBible?: StoryArtBible;
+  characterBible?: StoryCharacter[];
   groundedVisuals?: boolean;
   planning?: "pending" | "started" | "finished" | "failed";
   captionSegments?: TranscriptSegment[];

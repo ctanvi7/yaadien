@@ -1,4 +1,4 @@
-import type { SceneVisualSpec } from "./gemini-types";
+import type { SceneVisualSpec, StoryCharacter } from "./gemini-types";
 
 // This deliberately small vocabulary recognizes visible evidence, not story titles.
 // Unknown actions or incompatible combinations remain placeholders.
@@ -34,7 +34,10 @@ export function localVisualSpec(beat: string): SceneVisualSpec | undefined {
     objects,
     setting,
     atmosphere: "",
+    mood: "Quiet, tender picture-book storytelling",
     continuity: "",
+    ...(rapunzel && hair && cast.includes("Rapunzel")
+      ? { appearanceFocus: `Keep Rapunzel’s ${hairDescription} clearly visible.` } : {}),
     framing: "Medium shot",
     ...(beat.length <= 400 ? { sourceQuote: beat } : {}),
   });
@@ -164,4 +167,34 @@ export function splitLocalStoryBeats(transcript: string): string[] | undefined {
     previous = next;
   }
   return previous.get(units.length)?.beats;
+}
+
+// Local recognition never invents appearance. Carry an explicit hair detail
+// across scenes only when every recognized description agrees.
+export function buildLocalCharacterBible(scenes: readonly { visualSpec?: SceneVisualSpec | undefined }[]) {
+  const known = [["rapunzel", "Rapunzel"], ["cinderella", "Cinderella"], ["prince", "The prince"]] as const;
+  return known.flatMap(([id, description]): StoryCharacter[] => {
+    const appearing = scenes.filter(({ visualSpec }) => localCharacterVisible(id, visualSpec));
+    if (!appearing.length) return [];
+    const hair = new Set(appearing.flatMap(({ visualSpec }) =>
+      id === "rapunzel" ? (visualSpec?.objects ?? []).filter((object) => /\bhair\b/i.test(object)) : [],
+    ));
+    const onlyHair = hair.size === 1 ? [...hair][0] : undefined;
+    return [{ id, description, ...(onlyHair ? { hair: onlyHair } : {}) }];
+  });
+}
+
+function localCharacterVisible(id: string, spec?: SceneVisualSpec) {
+  if (!spec) return false;
+  if (id === "rapunzel") return /\bRapunzel\b/i.test(spec.cast);
+  if (id === "cinderella") return /\bCinderella\b/i.test(spec.cast);
+  return id === "prince" && /\bthe prince\b/i.test(spec.cast);
+}
+
+export function scopeLocalCharacters(spec: SceneVisualSpec, bible: StoryCharacter[]): SceneVisualSpec {
+  return {
+    ...spec,
+    visibleCharacterIds: bible.filter((character) => localCharacterVisible(character.id, spec))
+      .map((character) => character.id),
+  };
 }

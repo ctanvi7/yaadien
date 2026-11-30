@@ -1,6 +1,7 @@
+import { YAADEIN_ART_BIBLE } from "./watercolor-prompt";
 import { fallbackStoryTitle, storyLanguage } from "./story-language";
 import { base64ToBlob } from "./audio-utils";
-import { localVisualSpec, splitLocalStoryBeats } from "./local-visual-plan";
+import { buildLocalCharacterBible, localVisualSpec, scopeLocalCharacters, splitLocalStoryBeats } from "./local-visual-plan";
 import type {
   PlanningDiagnostic,
   SceneImageResult,
@@ -114,6 +115,7 @@ export async function openApprovedStorybook(
   const duration = draft.durationSec;
   const language = storyLanguage(approvedTranscript, draft.detectedLanguage);
   const plan = fallbackPlan(approvedTranscript, duration, language);
+  const characterBible = buildLocalCharacterBible(plan.scenes);
   const story: PersistedPersonalStory = {
     id,
     title: plan.title,
@@ -131,6 +133,8 @@ export async function openApprovedStorybook(
     verbatimTranscript,
     approvedTranscript,
     facts: draft.facts ?? [],
+    artBible: YAADEIN_ART_BIBLE,
+    characterBible,
     visualGuide: plan.visualGuide,
     ...(draft.segments?.length ? { captionSegments: draft.segments } : {}),
     groundedVisuals: true,
@@ -139,6 +143,7 @@ export async function openApprovedStorybook(
       : {}),
     scenes: plan.scenes.map((scene, index) => ({
       ...scene,
+      ...(scene.visualSpec ? { visualSpec: scopeLocalCharacters(scene.visualSpec, characterBible) } : {}),
       id: `scene-${index + 1}`,
       imageStatus: "fallback",
       placeholderImage: WATERCOLOR_PLACEHOLDERS[index]!,
@@ -156,6 +161,8 @@ export function applyBackgroundPlan(story: PersistedPersonalStory, plan: ScenePl
     title: plan.title.trim().replace(/\s+/g, " ").length <= 65
       && plan.title.trim().split(/\s+/).length <= 12 && !/[.…]$/u.test(plan.title.trim())
       ? plan.title.trim() || story.title : story.title,
+    artBible: story.artBible ?? YAADEIN_ART_BIBLE,
+    characterBible: (plan.characters ?? []).map(({ sourceQuote: _evidence, ...profile }) => profile),
     visualGuide: plan.visualGuide,
     scenes: story.scenes.map((scene, index) => {
       if (

@@ -35,7 +35,13 @@ it("sends the paper-boat action and objects before continuity and art direction 
   });
   await expect(runGenerateSceneImage(scene, cfg, fetcher)).resolves.toMatchObject({ ok: true });
   const prompt: string = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).prompt;
-  expect(prompt.split("\n").slice(0, 3)).toEqual([
+  expect(
+    prompt
+      .split("\n")
+      .slice(2)
+      .filter((line) => !line.startsWith("Persistent"))
+      .slice(0, 3),
+  ).toEqual([
     "On-screen cast only: Exactly two children in blue and yellow raincoats",
     "Primary action: Two children launch folded paper boats in rainwater",
     "Show prominently: paper boats, rainwater.",
@@ -53,13 +59,11 @@ it("keeps every essential object when a long continuity guide fills the prompt b
 });
 
 it("uses the saved caption for older pages and a user correction replaces stale scene details", () => {
-  expect(buildWatercolorPrompt({ ...scene, visualSpec: undefined }).split("\n")[0]).toContain(
-    scene.sceneCaption,
-  );
+  expect(buildWatercolorPrompt({ ...scene, visualSpec: undefined })).toContain(scene.sceneCaption);
   const correction =
     "Two children crouch and release small paper boats into a stream of rainwater.";
   const prompt = buildWatercolorPrompt({ ...scene, imageCorrection: correction });
-  expect(prompt.split("\n")[0]).toBe("Scene action and required objects: " + correction);
+  expect(prompt).toContain("Scene action and required objects: " + correction);
   expect(prompt).not.toContain("Two children launch folded paper boats");
   expect(prompt).not.toContain(scene.visualGuide);
 });
@@ -88,7 +92,7 @@ it("uses a saved Cinderella caption instead of a legacy cast, and sends a new ed
     "Show Cinderella in a blue gown and her fairy godmother pointing a wand at the pumpkin.";
   await runGenerateSceneImage({ ...legacy, imageCorrection: correction }, cfg, fetcher);
   const sent = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).prompt as string;
-  expect(sent.split("\n")[0]).toContain(correction);
+  expect(sent).toContain(correction);
   expect(sent).not.toMatch(/Indian|sarees|grandchild|paper boats/i);
 });
 
@@ -162,7 +166,10 @@ it("treats Hindi as spoken language and preserves a fairy tale setting through p
     ok: true,
     data: {
       scenes: expect.arrayContaining([
-        expect.objectContaining({ imagePrompt: visualSpec.action, visualSpec: expect.objectContaining(visualSpec) }),
+        expect.objectContaining({
+          imagePrompt: visualSpec.action,
+          visualSpec: expect.objectContaining(visualSpec),
+        }),
       ]),
     },
   });
@@ -178,10 +185,35 @@ it("treats Hindi as spoken language and preserves a fairy tale setting through p
 });
 
 it("shares the same paper and pigment art direction across every page", () => {
-  const presets = Array.from({ length: 4 }, (_, sceneIndex) =>
-    buildWatercolorPrompt({ sceneIndex, scenePrompt: "Rapunzel looks out a window", visualGuide: "" })
-      .split("\n").find((line) => line.includes("Style:"))?.split("Style: ")[1],
+  const presets = Array.from(
+    { length: 4 },
+    (_, sceneIndex) =>
+      buildWatercolorPrompt({
+        sceneIndex,
+        scenePrompt: "Rapunzel looks out a window",
+        visualGuide: "",
+      })
+        .split("\n")
+        .find((line) => line.includes("Style:"))
+        ?.split("Style: ")[1],
   );
   expect(new Set(presets).size).toBe(1);
   expect(presets[0]).toContain("cold-pressed grain");
+});
+
+it("reuses only saved profiles visible on the current page", () => {
+  const input = {
+    ...scene,
+    characterBible: [
+      { id: "rapunzel", description: "Rapunzel", hair: "very long golden hair" },
+      { id: "prince", description: "The prince" },
+    ],
+    visualSpec: { ...scene.visualSpec, cast: "Rapunzel only", visibleCharacterIds: ["rapunzel"] },
+  };
+  const first = buildWatercolorPrompt({ ...input, sceneIndex: 0 });
+  const fourth = buildWatercolorPrompt({ ...input, sceneIndex: 3 });
+  expect(first).toContain("Same illustrator, same sitting");
+  expect(first).toContain("Persistent visible character designs: Rapunzel, very long golden hair");
+  expect(first).not.toContain("The prince");
+  expect(fourth.replace("Page 4", "Page 1")).toBe(first);
 });

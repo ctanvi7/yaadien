@@ -1,3 +1,4 @@
+import { describeCharacter } from "./watercolor-prompt";
 import type { ScenePlanPayload } from "./gemini-types";
 
 const string = { type: "string" };
@@ -37,19 +38,26 @@ export const storyboardResponseSchema = record({
         originalCaption: string,
         startSec: { type: "number" },
         endSec: { type: "number" },
-        visualSpec: record({
-          cast: string,
-          action: string,
-          objects: array(string, 3),
-          setting: string,
-          atmosphere: string,
-          continuity: string,
-          framing: string,
-          characterCount: { type: ["integer", "null"] },
-          visibleCharacterIds: array(string, 12),
-          sourceQuote: string,
-          objectQuotes: array(string, 3),
-        }),
+        visualSpec: record(
+          {
+            cast: string,
+            action: string,
+            objects: array(string, 3),
+            setting: string,
+            atmosphere: string,
+            continuity: string,
+            framing: string,
+            characterCount: { type: ["integer", "null"] },
+            visibleCharacterIds: array(string, 12),
+            sourceQuote: string,
+            objectQuotes: array(string, 3),
+            mood: string,
+            colorHints: string,
+            mustKeepVisible: string,
+            mustAvoid: string,
+          },
+          ["mood", "colorHints", "mustKeepVisible", "mustAvoid"],
+        ),
       }),
       4,
     ),
@@ -64,6 +72,7 @@ export const STORYBOARD_DIRECTION = [
   "Build a character bible once: stable IDs, identity description (140 chars), ageGroup and gender (60 chars each), and hair, clothing and identityCues (100 chars each). Quote the approved passage supporting those details in sourceQuote. Omit unsupported appearance fields; never guess clothing, coverings, ages or gender. Use only visible IDs on each page and null for unknown characterCount.",
   "Each visualSpec must include a literal sourceQuote grounding its action and one verbatim objectQuotes entry per object, in order. Keep culturally specific terms when explicitly named. cast <=300 chars, action <=280, objects <=70 each, setting/continuity <=180, atmosphere/framing <=140.",
   "Write ALL visual fields and character profiles in concise concrete English, interpreting the approved original-language transcript directly. Preserve proper names by transliteration and authentic cultural details. Preserve literal evidence quotes and originalCaption in the source language. caption is an English subtitle; originalCaption uses the spoken language. Use empty strings for unstated setting or atmosphere. Times cover the full audio; timing windows only help position scenes.",
+  "Optional concise English visual notes: mood, colorHints, mustKeepVisible, mustAvoid. Preserve explicit color and weather; omit unsupported appearance, props and geography. These notes should reinforce grounded details, with no new facts.",
   "Examples of evidence → visible scene (illustrative only; never copy these facts into another story):",
   'Hindi fairy tale: "यूरोप के एक महल के बाहर परी ने सिंड्रेला को नीला गाउन दिया।" → The fairy hands Cinderella a blue gown outside a European palace. Cast: fairy and Cinderella, count 2; object: blue gown; medium shot of the handoff. Europe is explicit here.',
   'Kannada memory: "ಕರ್ನಾಟಕದಲ್ಲಿ ಮಳೆ ಬೀಳುವಾಗ ಅಜ್ಜಿ ಸೀರೆಯಲ್ಲಿ ಜಗುಲಿಯ ಮೇಲೆ ಚಹಾ ಸುರಿಸಿದರು." → Grandmother in a sari pours tea on a veranda in Karnataka, rain beyond it. Cast: grandmother only; object: tea; frame her hands and the veranda.',
@@ -116,16 +125,7 @@ export function checkStoryboard(
     return null;
   const cast = new Map(
     plan.characters.map((character) => {
-      const profile = [
-        character.description,
-        character.ageGroup,
-        character.gender,
-        character.hair,
-        character.clothing,
-        character.identityCues,
-      ]
-        .filter(Boolean)
-        .join(", ");
+      const profile = describeCharacter(character);
       return [character.id, profile] as const;
     }),
   );
@@ -170,6 +170,9 @@ export function checkStoryboard(
           spec.setting,
           spec.continuity,
           spec.framing,
+          spec.mood,
+          spec.colorHints,
+          spec.mustKeepVisible,
           scene.imagePrompt,
         ].join(" "),
         source,
@@ -190,6 +193,10 @@ export function checkStoryboard(
           ...spec.objects,
           spec.setting,
           spec.framing,
+          spec.mood,
+          spec.colorHints,
+          spec.mustKeepVisible,
+          spec.mustAvoid,
           spec.atmosphere,
           spec.continuity,
           scene.imagePrompt,

@@ -143,8 +143,8 @@ it("builds a story-supported Rapunzel character bible and puts uncovered golden 
   expect(prompt).toContain("No headscarf, hijab, veil");
   expect(prompt).toContain("Shot type: Medium shot");
   expect(prompt).toContain("main characters prominent");
-  expect(prompt).toMatch(/transparent pigment washes on cold-pressed grain/i);
-  expect(prompt).toContain("Avoid harsh outlines, muddy colors");
+  expect(prompt).toMatch(/transparent pigment washes; warm cold-pressed grain/i);
+  expect(prompt).toContain("harsh outlines, muddy colors");
   expect(prompt.length).toBeLessThanOrEqual(2048);
 
   const person = plan.characters?.[0];
@@ -167,7 +167,7 @@ it("keeps headwear exclusions scene-specific and preserves supported clothing", 
     visualGuide: "",
   });
   expect(prompt).toContain("Grandmother in an indigo sari");
-  expect(prompt).toContain("No unrelated characters or animals");
+  expect(prompt).toContain("No unrelated characters, animals or props");
   expect(prompt).toContain("invented cultural clothing");
   expect(prompt).toContain("Shot type: Wide establishing shot");
   expect(prompt).not.toContain("No headscarf");

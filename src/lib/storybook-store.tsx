@@ -459,6 +459,8 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
                 sceneCaption: scene.caption.slice(0, 600),
                 visualSpec: scene.visualSpec,
                 groundedVisuals: saved.groundedVisuals,
+                ...(saved.artBible ? { artBible: saved.artBible } : {}),
+                ...(saved.characterBible ? { characterBible: saved.characterBible } : {}),
                 sceneIndex,
               },
             });

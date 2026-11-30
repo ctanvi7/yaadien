@@ -96,6 +96,23 @@ export type CorrectionPayload = z.infer<typeof correctionPayloadSchema>;
 
 export type CorrectionResult = { ok: true; data: CorrectionPayload } | AiErrorResult;
 
+export const storyArtBibleSchema = z.object({
+  styleName: z.string().max(100),
+  mediumDescription: z.string().max(100),
+  paperTexture: z.string().max(100),
+  brushBehavior: z.string().max(100),
+  lineworkStyle: z.string().max(100),
+  lightingStyle: z.string().max(100),
+  paletteDirection: z.string().max(100),
+  faceStyle: z.string().max(100),
+  backgroundStyle: z.string().max(100),
+  compositionStyle: z.string().max(100),
+  moodKeywords: z.string().max(100),
+  qualityKeywords: z.string().max(100),
+  negativeStyleKeywords: z.string().max(230),
+});
+export type StoryArtBible = z.infer<typeof storyArtBibleSchema>;
+
 export const sceneVisualSpecSchema = z.object({
   cast: z.string().trim().min(1).max(300),
   action: z.string().trim().min(1).max(280),
@@ -109,6 +126,10 @@ export const sceneVisualSpecSchema = z.object({
   sourceQuote: z.string().trim().min(1).max(400).optional(),
   objectQuotes: z.array(z.string().trim().min(1).max(180)).max(3).optional(),
   castGuide: z.string().max(600).optional(),
+  mood: z.string().trim().max(90).optional(),
+  colorHints: z.string().trim().max(110).optional(),
+  mustKeepVisible: z.string().trim().max(110).optional(),
+  mustAvoid: z.string().trim().max(110).optional(),
   appearanceFocus: z.string().max(220).optional(),
 });
 
@@ -126,6 +147,17 @@ export const generatedSceneSchema = z.object({
 
 export type GeneratedScene = z.infer<typeof generatedSceneSchema>;
 
+export const storyCharacterSchema = z.object({
+  id: z.string().min(1).max(30),
+  description: z.string().trim().min(1).max(140),
+  ageGroup: z.string().trim().max(60).optional(),
+  gender: z.string().trim().max(60).optional(),
+  hair: z.string().trim().max(100).optional(),
+  clothing: z.string().trim().max(100).optional(),
+  identityCues: z.string().trim().max(100).optional(),
+});
+export type StoryCharacter = z.infer<typeof storyCharacterSchema>;
+
 export const scenePlanPayloadSchema = z.object({
   title: z.string().min(1).max(120),
   era: z.string().min(1).max(80),
@@ -133,14 +165,7 @@ export const scenePlanPayloadSchema = z.object({
   visualGuide: z.string().min(1).max(1500),
   characters: z
     .array(
-      z.object({
-        id: z.string().min(1).max(30),
-        description: z.string().trim().min(1).max(140),
-        ageGroup: z.string().trim().max(60).optional(),
-        gender: z.string().trim().max(60).optional(),
-        hair: z.string().trim().max(100).optional(),
-        clothing: z.string().trim().max(100).optional(),
-        identityCues: z.string().trim().max(100).optional(),
+      storyCharacterSchema.extend({
         sourceQuote: z.string().trim().min(1).max(300),
       }),
     )
