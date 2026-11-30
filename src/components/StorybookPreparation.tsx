@@ -38,7 +38,7 @@ export function StorybookPreparation({ storyId }: { storyId: string }) {
         return;
       }
       const active =
-        isPreparingStory(storyId) || (story.planning === "pending" && Date.now() < queuedUntil);
+        isPreparingStory(storyId) || ((story.planning === "pending" || story.illustrationState === "queued") && Date.now() < queuedUntil);
       const progress = getStoryPreparation(story, active);
       if (progress.state === "complete") {
         setSnapshot({ story, progress });
@@ -90,11 +90,14 @@ export function StorybookPreparation({ storyId }: { storyId: string }) {
             {missing
               ? "We couldn’t load this story here."
               : stopped || planningFailed || pageFailed
-                ? "Your story and original voice are safely saved. Some illustrations are still missing."
+                ? "Your story and original voice are safely saved. Some paintings couldn’t be completed."
                 : state === "planning"
                   ? "Finding the people, places, and moments that matter."
                   : `${snapshot?.progress.ready ?? 0} of 4 watercolor pages saved.`}
           </p>
+          {state === "illustrating" && planningFailed && !pageFailed && (
+            <p className="mt-1 text-sm text-ink/80">Preparing your storybook using your saved words.</p>
+          )}
           {state === "illustrating" && !pageFailed && !planningFailed && (
             <p className="mt-1 text-sm text-ink/80">
               {paintingPage !== undefined && paintingPage >= 0

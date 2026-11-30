@@ -1,7 +1,13 @@
+import { storyEvent } from "./story-events";
 import { YAADEIN_ART_BIBLE } from "./watercolor-prompt";
 import { fallbackStoryTitle, storyLanguage } from "./story-language";
 import { base64ToBlob } from "./audio-utils";
-import { buildLocalCharacterBible, localVisualSpec, scopeLocalCharacters, splitLocalStoryBeats } from "./local-visual-plan";
+import {
+  buildLocalCharacterBible,
+  localVisualSpec,
+  scopeLocalCharacters,
+  splitLocalStoryBeats,
+} from "./local-visual-plan";
 import type {
   PlanningDiagnostic,
   SceneImageResult,
@@ -38,10 +44,9 @@ export async function withinDeadline<T>(request: Promise<T>, ms: number): Promis
   }
 }
 
-export async function getTranscriptForReview<T extends { ok: boolean; message?: string; code?: string }>(
-  request: Promise<T>,
-  ms = DEFAULT_TRANSCRIPTION_CLIENT_TIMEOUT_MS,
-) {
+export async function getTranscriptForReview<
+  T extends { ok: boolean; message?: string; code?: string },
+>(request: Promise<T>, ms = DEFAULT_TRANSCRIPTION_CLIENT_TIMEOUT_MS) {
   try {
     const result = await withinDeadline(request, ms);
     if (result.ok) return { mode: "automatic" as const, result };
@@ -116,7 +121,18 @@ export async function openApprovedStorybook(
   if (!approvedTranscript) throw new Error("An approved transcript is required.");
   const duration = draft.durationSec;
   const language = storyLanguage(approvedTranscript, draft.detectedLanguage);
+  const started = Date.now();
+  storyEvent("fallback_planning_started", id, started, "LOCAL", false, true);
   const plan = fallbackPlan(approvedTranscript, duration, language);
+  const illustrated = plan.scenes.filter((scene) => scene.visualSpec).length;
+  storyEvent(
+    illustrated === 4 ? "fallback_planning_succeeded" : "fallback_planning_insufficient_evidence",
+    id,
+    started,
+    `READY_${illustrated}_OF_4`,
+    false,
+    illustrated > 0,
+  );
   const characterBible = buildLocalCharacterBible(plan.scenes);
   const story: PersistedPersonalStory = {
     id,
@@ -145,7 +161,9 @@ export async function openApprovedStorybook(
       : {}),
     scenes: plan.scenes.map((scene, index) => ({
       ...scene,
-      ...(scene.visualSpec ? { visualSpec: scopeLocalCharacters(scene.visualSpec, characterBible) } : {}),
+      ...(scene.visualSpec
+        ? { visualSpec: scopeLocalCharacters(scene.visualSpec, characterBible) }
+        : {}),
       id: `scene-${index + 1}`,
       imageStatus: "fallback",
       placeholderImage: WATERCOLOR_PLACEHOLDERS[index]!,
@@ -160,11 +178,16 @@ export async function openApprovedStorybook(
 export function applyBackgroundPlan(story: PersistedPersonalStory, plan: ScenePlanPayload) {
   return {
     ...story,
-    title: plan.title.trim().replace(/\s+/g, " ").length <= 65
-      && plan.title.trim().split(/\s+/).length <= 12 && !/[.…]$/u.test(plan.title.trim())
-      ? plan.title.trim() || story.title : story.title,
+    title:
+      plan.title.trim().replace(/\s+/g, " ").length <= 65 &&
+      plan.title.trim().split(/\s+/).length <= 12 &&
+      !/[.…]$/u.test(plan.title.trim())
+        ? plan.title.trim() || story.title
+        : story.title,
     artBible: story.artBible ?? YAADEIN_ART_BIBLE,
-    characterBible: (plan.characters ?? []).map(({ sourceQuote: _evidence, ...profile }) => profile),
+    characterBible: (plan.characters ?? []).map(
+      ({ sourceQuote: _evidence, ...profile }) => profile,
+    ),
     visualGuide: plan.visualGuide,
     scenes: story.scenes.map((scene, index) => {
       if (
@@ -197,6 +220,8 @@ export async function finishApprovedStorybook(
 ) {
   const story = await actions.claim(id);
   if (!story) return null;
+  const started = Date.now();
+  storyEvent("planning_claimed", id, started, "CLAIMED", false, true);
   let result: ScenePlanResult;
   try {
     // The server accepts a text timeout up to five minutes. Allow transport overhead.
@@ -216,6 +241,14 @@ export async function finishApprovedStorybook(
         ? applyBackgroundPlan(latest, result.data)
         : latest,
     !result.ok,
+  );
+  storyEvent(
+    result.ok ? "planning_succeeded" : "planning_failed",
+    id,
+    started,
+    result.ok ? "STRUCTURED" : (result.planningFailure ?? result.code),
+    (result.planningRequest?.attempts ?? 0) > 0,
+    Boolean(saved),
   );
   const request = result.planningRequest ? { request: result.planningRequest } : {};
   actions.onPlanning?.(
@@ -282,13 +315,16 @@ export async function illustrateStorybook(
     id: string,
     patch: Partial<PersistedSceneRecord>,
     unstarted?: boolean,
-  ) => Promise<void>,
+  ) => Promise<void | boolean>,
   claimScene?: (id: string) => Promise<boolean>,
   imageAvailable = true,
 ) {
   if (isIllustratingStory(story.id)) return;
   activeIllustrations.add(story.id);
   const batchStarted = Date.now();
+  let ready = story.scenes.filter(
+    (scene) => scene.imageStatus === "ready" && scene.imageBlob?.size,
+  ).length;
   // Reserve one full request window per page. The browser window includes
   // provider timeout, optional review/repair and time to return the result.
   const batchBudgetMs = 4 * IMAGE_REQUEST_BUDGET_MS;
@@ -310,10 +346,16 @@ export async function illustrateStorybook(
         batchElapsedMs: Date.now() - batchStarted,
         batchBudgetMs,
       });
-      const skip = !scene.imagePrompt
+      const spec = scene.visualSpec;
+      const usablePrompt =
+        scene.imagePrompt.trim() &&
+        (!story.groundedVisuals ||
+          (spec?.action.trim() && !/[\u0900-\u097f\u0c80-\u0cff]/u.test(scene.imagePrompt)));
+      const skip = !usablePrompt
         ? "NO_SCENE_PROMPT"
         : (stop ?? (Date.now() >= deadline ? "BATCH_BUDGET_EXHAUSTED" : undefined));
       if (skip) {
+        storyEvent("image_request_failed", story.id, batchStarted, skip, false, true, index + 1);
         await saveScene(
           scene.id,
           {
@@ -332,6 +374,7 @@ export async function illustrateStorybook(
       let started: number | undefined;
       let claimed = false;
       let resultReceived = false;
+      let decoding = false;
       try {
         if (claimScene) {
           if (!(await claimScene(scene.id))) continue;
@@ -350,24 +393,47 @@ export async function illustrateStorybook(
           continue;
         }
         started = Date.now();
+        storyEvent("image_request_started", story.id, started, "DISPATCHED", true, true, index + 1);
         const result = await withinDeadline(
           generate(scene, index),
           Math.min(remaining, IMAGE_REQUEST_BUDGET_MS),
         );
         resultReceived = true;
         if (result.ok) {
+          storyEvent(
+            "image_request_succeeded",
+            story.id,
+            started,
+            "RESPONSE",
+            true,
+            true,
+            index + 1,
+          );
+          decoding = true;
           const imageBlob = base64ToBlob(result.imageBase64, result.mimeType);
           if (!imageBlob.size) throw new Error("Empty illustration");
-          await saveScene(scene.id, {
+          decoding = false;
+          const persisted = await saveScene(scene.id, {
             imageStatus: "ready",
             imageBlob,
             imageMimeType: result.mimeType,
             imageError: "",
             imageAttempt: attempt("READY", started),
           });
+          if (persisted !== false) ready++;
+          storyEvent(
+            persisted === false ? "image_save_failed" : "image_save_succeeded",
+            story.id,
+            started,
+            persisted === false ? "STALE_CLAIM" : "READY",
+            true,
+            true,
+            index + 1,
+          );
           continue;
         }
         if (BATCH_STOP_CODES.has(result.code)) stop = result.code;
+        storyEvent("image_request_failed", story.id, started, result.code, true, !stop, index + 1);
         await saveScene(scene.id, {
           imageStatus: "failed",
           imageError: result.message,
@@ -379,11 +445,22 @@ export async function illustrateStorybook(
             ? Date.now() >= deadline
               ? "BATCH_BUDGET_EXHAUSTED"
               : "CLIENT_IMAGE_TIMEOUT"
-            : resultReceived || !claimed
-              ? "IMAGE_SAVE_FAILED"
-              : "IMAGE_REQUEST_INTERRUPTED";
+            : decoding
+              ? "IMAGE_DECODE_FAILED"
+              : resultReceived || !claimed
+                ? "IMAGE_SAVE_FAILED"
+                : "IMAGE_REQUEST_INTERRUPTED";
         // Avoid starting another page when the previous server call could still be running.
-        stop = outcome;
+        if (!decoding) stop = outcome;
+        storyEvent(
+          outcome === "IMAGE_SAVE_FAILED" ? "image_save_failed" : "image_request_failed",
+          story.id,
+          started ?? batchStarted,
+          outcome,
+          started !== undefined,
+          !stop,
+          index + 1,
+        );
         await saveScene(
           scene.id,
           {
@@ -396,6 +473,15 @@ export async function illustrateStorybook(
       }
     }
   } finally {
+    if (stop) storyEvent("image_batch_stopped", story.id, batchStarted, stop, false, false);
+    storyEvent(
+      ready === 4 ? "storybook_ready" : "storybook_partial",
+      story.id,
+      batchStarted,
+      `READY_${ready}_OF_4`,
+      false,
+      true,
+    );
     activeIllustrations.delete(story.id);
   }
 }

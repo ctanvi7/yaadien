@@ -1,3 +1,4 @@
+import { storyEvent, storyJobId } from "@/lib/story-events";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   AlertCircle,
@@ -370,6 +371,8 @@ function RecordMemoryScreen() {
     audioElRef.current?.pause();
     setIsPreviewing(false);
     setIsSavingDraft(true);
+    const started = Date.now();
+    const recordedAt = new Date(started).toISOString();
     try {
       await saveDraft({
         audioBlob: captured.blob,
@@ -378,8 +381,9 @@ function RecordMemoryScreen() {
         source: captured.source,
         ...(captured.fileName ? { fileName: captured.fileName } : {}),
         detectedLanguage: detectedLang,
-        recordedAt: new Date().toISOString(),
+        recordedAt,
       });
+      storyEvent("recording_saved", storyJobId(recordedAt), started, "SAVED", false, true);
       void navigate({ to: "/processing", search: { submit: "1" } });
     } catch {
       setErrorMessage("Could not save your audio draft locally. Please check browser storage.");

@@ -1,3 +1,4 @@
+import { storyEvent } from "./story-events";
 import {
   createContext,
   useCallback,
@@ -10,6 +11,8 @@ import {
 } from "react";
 import {
   claimAutomaticStoryImage,
+  claimIllustrationBatch,
+  finishIllustrationBatch,
   claimStoryPlanning,
   deletePersonalStory,
   completeStoryPlanning,
@@ -34,6 +37,7 @@ import {
 import {
   finishApprovedStorybook,
   illustrateStorybook,
+  withinDeadline,
   withStoryPreparation,
   PERSONAL_PLACEHOLDER,
 } from "./storybook-pipeline";
@@ -94,13 +98,16 @@ interface StorybookContextValue {
   removePersonalStory: (storyId: string) => Promise<void>;
   updateSettings: (patch: Partial<StorybookSettings>) => void;
   saveDraft: (draft: Omit<PersistedDraftRecord, "id"> | null) => Promise<void>;
-  patchDraft: (patch: Partial<Omit<PersistedDraftRecord, "id">>, allowed?: (draft: PersistedDraftRecord) => boolean) => Promise<boolean>;
+  patchDraft: (
+    patch: Partial<Omit<PersistedDraftRecord, "id">>,
+    allowed?: (draft: PersistedDraftRecord) => boolean,
+  ) => Promise<boolean>;
   persistPersonalStory: (story: PersistedPersonalStory) => Promise<void>;
   patchPersonalStoryScene: (
     storyId: string,
     sceneId: string,
     patch: Partial<PersistedSceneRecord>,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   getStoryById: (id: string) => StoryItem | undefined;
 }
 
@@ -314,15 +321,18 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
     [personalStories],
   );
 
-  const removePersonalStory = useCallback(async (storyId: string) => {
-    // Demo books are bundled assets and cannot be deleted.
-    if (!personalStories.some((story) => story.id === storyId)) {
-      throw new Error("Only personally saved stories can be deleted.");
-    }
-    await deletePersonalStory(storyId);
-    // Reload and revoke object URLs so deleted recordings and paintings are not kept in memory.
-    setHydratedPersonalRecords(await loadPersonalStories());
-  }, [personalStories, setHydratedPersonalRecords]);
+  const removePersonalStory = useCallback(
+    async (storyId: string) => {
+      // Demo books are bundled assets and cannot be deleted.
+      if (!personalStories.some((story) => story.id === storyId)) {
+        throw new Error("Only personally saved stories can be deleted.");
+      }
+      await deletePersonalStory(storyId);
+      // Reload and revoke object URLs so deleted recordings and paintings are not kept in memory.
+      setHydratedPersonalRecords(await loadPersonalStories());
+    },
+    [personalStories, setHydratedPersonalRecords],
+  );
 
   const updateSettings = useCallback((patch: Partial<StorybookSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -359,9 +369,9 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
       storyId: string,
       sceneId: string,
       patch: Partial<PersistedSceneRecord>,
-      automatic: boolean | "unstarted" = false,
+      automatic: boolean | number | "unstarted" = false,
     ) => {
-      if (!(await updatePersonalStoryScene(storyId, sceneId, patch, automatic))) return;
+      if (!(await updatePersonalStoryScene(storyId, sceneId, patch, automatic))) return false;
       const image =
         patch.imageBlob && patch.imageStatus === "ready"
           ? URL.createObjectURL(patch.imageBlob)
@@ -388,11 +398,65 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
           };
         }),
       );
+      return true;
     },
     [],
   );
 
   const getStoryById = useCallback((id: string) => stories.find((s) => s.id === id), [stories]);
+
+  const paintQueuedStory = useCallback(
+    async (id: string, imageAvailable: boolean) => {
+      const claimed = await claimIllustrationBatch(id);
+      if (claimed?.illustrationBatchStartedAt === undefined) return;
+      const batchStartedAt = claimed.illustrationBatchStartedAt;
+      const saved = claimed;
+      const claims = new Map<string, number>();
+      try {
+        await illustrateStorybook(
+          saved,
+          async (scene, sceneIndex) => {
+            const result = await generateSceneImageFn({
+              data: {
+                storyId: id,
+                storyTitle: saved.title,
+                visualGuide: saved.visualGuide,
+                scenePrompt: scene.imagePrompt,
+                sceneCaption: scene.caption.slice(0, 600),
+                visualSpec: scene.visualSpec,
+                groundedVisuals: saved.groundedVisuals,
+                ...(saved.artBible ? { artBible: saved.artBible } : {}),
+                ...(saved.characterBible ? { characterBible: saved.characterBible } : {}),
+                sceneIndex,
+              },
+            });
+            recordIllustrationDiagnostics(id, result.diagnostics);
+            return result;
+          },
+          (sceneId, patch, unstarted) =>
+            patchPersonalStoryScene(
+              id,
+              sceneId,
+              patch,
+              unstarted ? "unstarted" : (claims.get(sceneId) ?? true),
+            ),
+          async (sceneId) => {
+            const current = await claimAutomaticStoryImage(id, sceneId, batchStartedAt);
+            const stamp = current?.scenes.find(
+              (scene) => scene.id === sceneId,
+            )?.automaticImageStartedAt;
+            if (stamp === undefined) return false;
+            claims.set(sceneId, stamp);
+            return true;
+          },
+          imageAvailable,
+        );
+      } finally {
+        await finishIllustrationBatch(id, batchStartedAt);
+      }
+    },
+    [patchPersonalStoryScene],
+  );
 
   const startPlanning = useCallback(
     (id: string) =>
@@ -402,7 +466,7 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
           claim: claimStoryPlanning,
           complete: completeStoryPlanning,
           plan: async (story) => {
-            status = await getAiStatusFn();
+            status = await withinDeadline(getAiStatusFn(), 5_000);
             if (!status.configured)
               return {
                 ok: false,
@@ -410,6 +474,7 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
                 planningFailure: "not-configured",
                 message: "Scene planning is not configured.",
               };
+            storyEvent("planning_started", id, Date.now(), "DISPATCHED", true, true);
             return generateStoryScenesFn({
               data: {
                 approvedTranscript: story.approvedTranscript,
@@ -446,33 +511,12 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
                 },
           ),
         );
-        await illustrateStorybook(
-          saved,
-          async (scene, sceneIndex) => {
-            const result = await generateSceneImageFn({
-              data: {
-                storyId: id,
-                storyTitle: saved.title,
-                visualGuide: saved.visualGuide,
-                scenePrompt: scene.imagePrompt,
-                sceneCaption: scene.caption.slice(0, 600),
-                visualSpec: scene.visualSpec,
-                groundedVisuals: saved.groundedVisuals,
-                ...(saved.artBible ? { artBible: saved.artBible } : {}),
-                ...(saved.characterBible ? { characterBible: saved.characterBible } : {}),
-                sceneIndex,
-              },
-            });
-            recordIllustrationDiagnostics(id, result.diagnostics);
-            return result;
-          },
-          (sceneId, patch, unstarted) =>
-            patchPersonalStoryScene(id, sceneId, patch, unstarted ? "unstarted" : true),
-          async (sceneId) => Boolean(await claimAutomaticStoryImage(id, sceneId)),
-          Boolean(status?.imageConfigured),
-        );
+        // Configuration lookup is not a paid request. If it failed during
+        // planning, try once more before ruling out the independent image service.
+        status ??= await withinDeadline(getAiStatusFn(), 5_000).catch(() => undefined);
+        if (status) await paintQueuedStory(id, Boolean(status.imageConfigured));
       }),
-    [patchPersonalStoryScene],
+    [paintQueuedStory],
   );
 
   useEffect(() => {
@@ -480,9 +524,14 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
     void loadPersonalStories().then((records) => {
       for (const record of records) {
         if (record.planning === "pending") void startPlanning(record.id).catch(() => {});
+        else if (record.illustrationState === "queued")
+          void withStoryPreparation(record.id, async () => {
+            const status = await withinDeadline(getAiStatusFn(), 5_000);
+            await paintQueuedStory(record.id, Boolean(status.imageConfigured));
+          }).catch(() => {});
       }
     });
-  }, [startPlanning, storiesReady]);
+  }, [paintQueuedStory, startPlanning, storiesReady]);
 
   const persistPersonalStory = useCallback(
     async (record: PersistedPersonalStory) => {

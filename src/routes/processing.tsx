@@ -1,3 +1,4 @@
+import { storyEvent, storyJobId } from "@/lib/story-events";
 import { fallbackStoryTitle, storyLanguage } from "@/lib/story-language";
 import { recordIllustrationDiagnostics } from "@/lib/illustration-diagnostics";
 import {
@@ -225,12 +226,16 @@ function ProcessingWorkflow() {
         setStage("error");
         return;
       }
+      const started = Date.now();
+      const job = storyJobId(draft.recordedAt);
+      storyEvent("transcription_started", job, started, "DISPATCHED", true, true);
       const review = await getTranscriptForReview(
         transcribeMemoryFn({
           data: { ...encoded, durationSec: draft.durationSec, languageHint: draft.detectedLanguage },
         }),
         aiStatus.transcriptionClientTimeoutMs,
       );
+      storyEvent("transcription_completed", job, started, review.mode === "automatic" ? "SUCCESS" : review.code ?? "FAILED", true, true);
       if (manualOverride.current) return;
       if (review.mode === "manual") {
         if (review.retryable) await patchDraft({ transcriptionState: "settled" }, canApply);
@@ -451,7 +456,8 @@ function ProcessingWorkflow() {
     stopSpeaking();
     setStage("planning-scenes");
     setErrorMessage(null);
-    const storyId = `memory-${draft.recordedAt.replace(/[^a-zA-Z0-9-]/g, "")}`;
+    const storyId = storyJobId(draft.recordedAt);
+    storyEvent("transcript_approved", storyId, Date.now(), "APPROVED", false, true);
     const open = async (id: string) => {
       await saveDraft(null).catch(() => {});
       await navigate({ to: "/processing", search: { story: id, prepare: "1" }, replace: true });

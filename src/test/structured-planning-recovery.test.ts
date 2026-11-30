@@ -245,7 +245,7 @@ it("honors retry-after once for a temporary rejection within the same budget", a
 
 it.each([
   { status: 429, message: "Quota exceeded, limit: 0", category: "provider-quota" },
-  { status: 503, message: "Upstream unavailable", category: "provider-error" },
+  { status: 503, message: "Upstream unavailable", category: "provider-error", retryAfter: "30" },
   { status: 429, message: "Limit may recover", category: "provider-error", retryAfter: "30" },
 ])(
   "does not retry exhausted, uncertain, or out-of-budget responses ($status $message)",

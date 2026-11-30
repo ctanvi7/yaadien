@@ -1,3 +1,4 @@
+import { storyEvent } from "./story-events";
 import type { SceneImageResult } from "./gemini-types";
 
 export const CLOUDFLARE_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
@@ -7,6 +8,8 @@ interface CloudflareImageConfig {
   apiToken: string;
   timeoutMs: number;
   steps?: number;
+  job?: string | undefined;
+  page?: number | undefined;
 }
 
 export function parseCloudflareImageSteps(value: string | undefined): number {
@@ -34,6 +37,7 @@ export async function runCloudflareImage(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.timeoutMs);
   try {
+    storyEvent("cloudflare_dispatch", config.job ?? "", started, "DISPATCHED", true, true, config.page);
     const response = await fetchImpl(
       `https://api.cloudflare.com/client/v4/accounts/${config.accountId}/ai/run/${CLOUDFLARE_IMAGE_MODEL}`,
       {
@@ -132,6 +136,7 @@ export async function runCloudflareImage(
     };
   } finally {
     clearTimeout(timer);
+    storyEvent("cloudflare_result", config.job ?? "", started, outcome, true, outcome === "success", config.page);
     const diagnostic = {
       model: CLOUDFLARE_IMAGE_MODEL,
       steps,
