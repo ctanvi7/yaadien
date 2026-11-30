@@ -3,6 +3,8 @@ import { z } from "zod";
 import {
   MAX_AUDIO_BASE64_CHARS,
   sceneVisualSpecSchema,
+  storyArtBibleSchema,
+  storyCharacterSchema,
   transcriptSegmentSchema,
 } from "./gemini-types";
 
@@ -47,6 +49,8 @@ const sceneImageInputSchema = z.object({
   sceneCaption: z.string().min(1).max(600).optional(),
   sceneIndex: z.number().int().min(0).max(3),
   visualSpec: sceneVisualSpecSchema.optional(),
+  artBible: storyArtBibleSchema.optional(),
+  characterBible: z.array(storyCharacterSchema).max(12).optional(),
   imageCorrection: z.string().trim().min(1).max(600).optional(),
   groundedVisuals: z.boolean().optional(),
 });

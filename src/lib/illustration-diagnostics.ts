@@ -8,6 +8,9 @@ export interface IllustrationDiagnostics {
   visionEnabled: boolean;
   specification: Omit<SceneVisualSpec, "sourceQuote" | "objectQuotes"> | null;
   castGuide: string;
+  artDirection?: string;
+  sceneSource?: string;
+  continuityIncluded?: boolean;
   visibleCast: string;
   action: string;
   objects: string[];

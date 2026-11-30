@@ -25,6 +25,9 @@ describe("structured planning recovery", () => {
       { save: async () => {}, open: async () => {} },
     );
     expect(story.audioBlob).toBe(audioBlob);
+    expect(story.characterBible).toContainEqual({ id: "rapunzel", description: "Rapunzel", hair: "long golden hair" });
+    expect(story.artBible?.paperTexture).toBe("warm cold-pressed grain");
+    expect(story.scenes[0]?.visualSpec?.visibleCharacterIds).toEqual(["rapunzel"]);
     expect(story.scenes.map((page) => page.originalCaption)).toEqual(rapunzel);
     const [first, second, third, fourth] = story.scenes;
     expect(first?.imagePrompt).toMatch(/alone.*tall stone tower window.*long golden hair/);

@@ -31,6 +31,8 @@ import {
   type CorrectionResult,
   type SceneImageResult,
   type SceneVisualSpec,
+  type StoryArtBible,
+  type StoryCharacter,
   type ScenePlanResult,
   type PlanningRequestTiming,
   type TranscribeResult,
@@ -816,6 +818,8 @@ interface SceneImageInput {
   visualSpec?: SceneVisualSpec | undefined;
   imageCorrection?: string | undefined;
   groundedVisuals?: boolean | undefined;
+  artBible?: StoryArtBible | undefined;
+  characterBible?: StoryCharacter[] | undefined;
 }
 
 const inFlightImages = new Map<string, Promise<SceneImageResult>>();
@@ -846,6 +850,8 @@ export async function runGenerateSceneImage(
         input.visualSpec,
         input.imageCorrection,
         input.groundedVisuals,
+        input.artBible,
+        input.characterBible,
         input.sceneIndex,
       ]),
     ),
@@ -911,6 +917,7 @@ async function generateSceneImage(
     return renderSceneImage(input, cfg, fetchImpl, quota);
   }
   const spec = input.visualSpec;
+  const direction = describeWatercolorPrompt(input);
   const diagnostics: IllustrationDiagnostics = {
     sceneIndex: input.sceneIndex,
     provider: cfg.imageProvider,
@@ -921,7 +928,10 @@ async function generateSceneImage(
           Object.entries(spec).filter(([key]) => key !== "sourceQuote" && key !== "objectQuotes"),
         ) as IllustrationDiagnostics["specification"])
       : null,
-    castGuide: spec?.castGuide ?? input.visualGuide,
+    castGuide: direction.castGuide,
+    artDirection: direction.styleName,
+    sceneSource: direction.source,
+    continuityIncluded: direction.continuityIncluded,
     visibleCast: spec?.cast ?? "",
     action: spec?.action ?? input.sceneCaption ?? input.scenePrompt,
     objects: spec?.objects ?? [],

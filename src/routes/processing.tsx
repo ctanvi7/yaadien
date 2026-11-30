@@ -439,6 +439,8 @@ function ProcessingWorkflow() {
           sceneCaption: savedScene.caption.slice(0, 600),
           visualSpec: savedScene.visualSpec,
           groundedVisuals: latest.groundedVisuals,
+                ...(latest.artBible ? { artBible: latest.artBible } : {}),
+                ...(latest.characterBible ? { characterBible: latest.characterBible } : {}),
           imageCorrection: correctedDescription ?? savedScene.imageCorrection,
           sceneIndex,
         },
