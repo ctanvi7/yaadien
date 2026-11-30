@@ -6,6 +6,8 @@ export type AiErrorCode =
   | "PAYLOAD_TOO_LARGE"
   | "INVALID_AUDIO"
   | "INVALID_INPUT"
+  | "TRANSCRIPTION_UNAVAILABLE"
+  | "TRANSCRIPTION_RATE_LIMITED"
   | "UPSTREAM_TIMEOUT"
   | "UPSTREAM_ERROR"
   | "INVALID_RESPONSE"
@@ -48,12 +50,14 @@ export interface AiErrorResult {
   message: string;
   retryAfterMs?: number;
   planningFailure?: PlanningFailure;
+  providerOutcomeUncertain?: boolean;
 }
 
 export interface AiStatusResult {
   configured: boolean;
   transcriptionConfigured?: boolean;
   transcriptionModel?: string;
+  transcriptionClientTimeoutMs?: number;
   textModel: string;
   imageModel: string;
   imageConfigured?: boolean;

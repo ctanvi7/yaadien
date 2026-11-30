@@ -1,8 +1,14 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { encodeRecordingForTranscription } from "@/lib/audio-utils";
-import { readGeminiConfig, runTranscribeMemory } from "@/lib/gemini.server";
-import { prepareTranscriptReview } from "@/lib/transcript-review";
+import type { PersistedDraftRecord } from "@/lib/media-db";
+import { getTranscriptForReview } from "@/lib/storybook-pipeline";
+import { getGeminiStatus, readGeminiConfig, runTranscribeMemory } from "@/lib/gemini.server";
+import {
+  canSaveAutomaticTranscript,
+  canStartTranscription,
+  prepareTranscriptReview,
+} from "@/lib/transcript-review";
 
 const config = readGeminiConfig({ GEMINI_API_KEY: "test-key" });
 const webm = Uint8Array.from([0x1a, 0x45, 0xdf, 0xa3, 5, 6]);
@@ -107,3 +113,104 @@ describe("transcription and recovery", () => {
     expect((request?.body as FormData).get("file")).toMatchObject({ type: "audio/webm" });
   });
 });
+
+it("keeps the browser waiting for a successful 22-second provider response", async () => {
+  vi.useFakeTimers();
+  try {
+    const env = { GEMINI_API_KEY: "test-key" };
+    const waitMs = getGeminiStatus(env).transcriptionClientTimeoutMs;
+    expect(waitMs).toBe(45_000);
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(metadata())
+      .mockImplementationOnce(
+        () => new Promise((resolve) => setTimeout(() => resolve(success()), 22_000)),
+      );
+    const review = getTranscriptForReview(
+      runTranscribeMemory({ ...input, durationSec: 59 }, config, fetcher),
+      waitMs,
+    );
+    await vi.advanceTimersByTimeAsync(22_000);
+    await expect(review).resolves.toMatchObject({ mode: "automatic", result: { ok: true } });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("retries an explicit 503 within the generation budget", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(metadata())
+      .mockResolvedValueOnce(Response.json({ error: { status: "UNAVAILABLE" } }, { status: 503 }))
+      .mockResolvedValueOnce(success());
+    const review = getTranscriptForReview(runTranscribeMemory(input, config, fetcher));
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(review).resolves.toMatchObject({ mode: "automatic", result: { ok: true } });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reserves model validation, alternate provider and transport time", () => {
+  expect(
+    getGeminiStatus({
+      GEMINI_API_KEY: "test-key",
+      GEMINI_TRANSCRIPTION_TIMEOUT_MS: "120000",
+      STT_TRANSCRIPTIONS_URL: "https://speech.example/transcriptions",
+      STT_MODEL: "speech",
+    }).transcriptionClientTimeoutMs,
+  ).toBe(160_000);
+});
+
+it("does not retry a quota rejection", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(metadata())
+    .mockResolvedValueOnce(Response.json({}, { status: 429 }));
+  await expect(
+    getTranscriptForReview(runTranscribeMemory(input, config, fetcher)),
+  ).resolves.toMatchObject({
+    mode: "manual",
+    code: "TRANSCRIPTION_RATE_LIMITED",
+    retryable: false,
+  });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it("claims once across reloads and discards a late response after manual entry", async () => {
+  const audioBlob = new Blob([webm], { type: "audio/webm" });
+  const draft: PersistedDraftRecord = {
+    id: "current",
+    recordedAt: "2026-11-30",
+    audioBlob,
+    mimeType: audioBlob.type,
+    durationSec: 4,
+    source: "recording",
+    detectedLanguage: "Auto Detect",
+  };
+  const stamp = draft.recordedAt;
+  expect(canStartTranscription(draft, stamp, false)).toBe(true);
+  const claimed = { ...draft, transcriptionState: "started" as const };
+  expect(canStartTranscription({ ...claimed }, stamp, false)).toBe(false);
+  expect(canStartTranscription(claimed, stamp, true)).toBe(false);
+  expect(canSaveAutomaticTranscript(claimed, stamp)).toBe(true);
+  const manual = {
+    ...claimed,
+    transcriptionState: "manual" as const,
+    approvedTranscript: "My own words.",
+  };
+  expect(canSaveAutomaticTranscript(manual, stamp)).toBe(false);
+  expect(canSaveAutomaticTranscript(claimed, "new-recording")).toBe(false);
+  expect(manual.approvedTranscript).toBe("My own words.");
+  expect(await manual.audioBlob.arrayBuffer()).toEqual(await audioBlob.arrayBuffer());
+});
+
+function success() {
+  return Response.json({
+    candidates: [{ finishReason: "STOP", content: { parts: [{ text: "My grandmother sang." }] } }],
+  });
+}

@@ -127,6 +127,10 @@ export function getGeminiStatus(
     configured: Boolean(cfg.apiKey),
     transcriptionConfigured: Boolean(cfg.apiKey || (cfg.sttUrl && cfg.sttModel)),
     transcriptionModel: cfg.transcriptionModel,
+    // Retry delays are already charged to the Gemini generation budget.
+    transcriptionClientTimeoutMs: (cfg.apiKey ? MODEL_CHECK_TIMEOUT_MS + cfg.transcriptionTimeoutMs : 0)
+      + (cfg.sttUrl && cfg.sttModel ? Math.min(cfg.transcriptionTimeoutMs, 25_000) : 0)
+      + 10_000,
     textModel: cfg.textModel,
     imageModel: cfg.imageProvider === "cloudflare" ? CLOUDFLARE_IMAGE_MODEL : cfg.imageModel,
     imageConfigured: hasImageCredentials(cfg),
@@ -398,7 +402,9 @@ async function postGenerateContent(
     // retry. A timeout, lost response or gateway failure might have been billed.
     const canRetry = operation === "scene planning"
       ? status === 429 && rejected && result.retryAfterMs > 0 && attempt === 1
-      : (rejected || transientText) && attempt < 3;
+      : operation === "transcription"
+        ? status === 503 && rejected && attempt < 3
+        : (rejected || transientText) && attempt < 3;
     if (canRetry && delay + 1000 < deadline - Date.now()) {
       await new Promise((resolve) => setTimeout(resolve, delay));
       continue;
@@ -422,6 +428,13 @@ async function postGenerateContent(
             : `Gemini ${operation} timed out. Please try again.`,
       };
     }
+    if (operation === "transcription" && (status === 429 || status === 503)) {
+      return {
+        ok: false,
+        code: status === 429 ? "TRANSCRIPTION_RATE_LIMITED" : "TRANSCRIPTION_UNAVAILABLE",
+        message: status === 429 ? "The transcription service is at its limit." : "The transcription service is temporarily unavailable.",
+      };
+    }
     if (status === 404)
       return operationError(
         operation,
@@ -441,10 +454,10 @@ async function postGenerateContent(
         message: `Gemini ${operation} returned an unreadable response.`,
       };
     }
-    return operationError(
-      operation,
-      status ? `provider request failed (HTTP ${status}).` : "could not reach the provider.",
-    );
+    return {
+      ...operationError(operation, status ? `provider request failed (HTTP ${status}).` : "could not reach the provider."),
+      ...(operation === "transcription" && (!status || status >= 500) ? { providerOutcomeUncertain: true } : {}),
+    };
   }
 }
 
@@ -622,6 +635,8 @@ export async function runTranscribeMemory(
     }
   }
   if (!alternate || !cfg.sttUrl || !cfg.sttModel) return failure;
+  // An aborted or lost response can still represent a request billed upstream.
+  if (failure.code === "UPSTREAM_TIMEOUT" || failure.providerOutcomeUncertain) return failure;
   const { transcribeWithCompatibleProvider } = await import("./speech-to-text.server");
   const result = await transcribeWithCompatibleProvider({
     url: cfg.sttUrl,

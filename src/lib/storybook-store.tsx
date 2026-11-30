@@ -15,6 +15,7 @@ import {
   completeStoryPlanning,
   clearDraftMedia,
   loadDraftMedia,
+  patchDraftMedia,
   loadPersonalStories,
   saveDraftMedia,
   savePersonalStory,
@@ -39,6 +40,7 @@ import {
 import { INITIAL_STORIES, type StoryItem, type StoryScene } from "./story-data";
 
 export interface RecordedDraft {
+  transcriptionState?: PersistedDraftRecord["transcriptionState"];
   audioBlob: Blob;
   mimeType: string;
   durationSec: number;
@@ -92,7 +94,7 @@ interface StorybookContextValue {
   removePersonalStory: (storyId: string) => Promise<void>;
   updateSettings: (patch: Partial<StorybookSettings>) => void;
   saveDraft: (draft: Omit<PersistedDraftRecord, "id"> | null) => Promise<void>;
-  patchDraft: (patch: Partial<Omit<PersistedDraftRecord, "id">>) => Promise<void>;
+  patchDraft: (patch: Partial<Omit<PersistedDraftRecord, "id">>, allowed?: (draft: PersistedDraftRecord) => boolean) => Promise<boolean>;
   persistPersonalStory: (story: PersistedPersonalStory) => Promise<void>;
   patchPersonalStoryScene: (
     storyId: string,
@@ -340,29 +342,14 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
   );
 
   const patchDraft = useCallback(
-    async (patch: Partial<Omit<PersistedDraftRecord, "id">>) => {
-      const existing = await loadDraftMedia();
-      if (!existing) return;
-      const merged: Omit<PersistedDraftRecord, "id"> = {
-        audioBlob: existing.audioBlob,
-        mimeType: existing.mimeType,
-        durationSec: existing.durationSec,
-        source: existing.source,
-        detectedLanguage: existing.detectedLanguage,
-        recordedAt: existing.recordedAt,
-        ...(existing.fileName ? { fileName: existing.fileName } : {}),
-        ...(existing.verbatimTranscript ? { verbatimTranscript: existing.verbatimTranscript } : {}),
-        ...(existing.approvedTranscript ? { approvedTranscript: existing.approvedTranscript } : {}),
-        ...(existing.englishTranslation ? { englishTranslation: existing.englishTranslation } : {}),
-        ...(existing.summary ? { summary: existing.summary } : {}),
-        ...(existing.facts ? { facts: existing.facts } : {}),
-        ...(existing.clarifier !== undefined ? { clarifier: existing.clarifier } : {}),
-        ...(existing.segments ? { segments: existing.segments } : {}),
-        ...(existing.corrected !== undefined ? { corrected: existing.corrected } : {}),
-        ...patch,
-      };
-      const saved = await saveDraftMedia(merged);
+    async (
+      patch: Partial<Omit<PersistedDraftRecord, "id">>,
+      allowed: (draft: PersistedDraftRecord) => boolean = () => true,
+    ) => {
+      const saved = await patchDraftMedia(patch, allowed);
+      if (!saved) return false;
       applyDraftRecord(saved);
+      return true;
     },
     [applyDraftRecord],
   );

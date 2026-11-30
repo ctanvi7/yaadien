@@ -15,7 +15,7 @@ import type {
   PersistedSceneRecord,
 } from "./media-db";
 
-export const TRANSCRIPTION_DEADLINE_MS = 12_000;
+const DEFAULT_TRANSCRIPTION_CLIENT_TIMEOUT_MS = 45_000;
 export const PERSONAL_PLACEHOLDER = "/illustrations/unpainted-page.svg";
 export const WATERCOLOR_PLACEHOLDERS = Array<string>(4).fill(PERSONAL_PLACEHOLDER);
 
@@ -40,7 +40,7 @@ export async function withinDeadline<T>(request: Promise<T>, ms: number): Promis
 
 export async function getTranscriptForReview<T extends { ok: boolean; message?: string; code?: string }>(
   request: Promise<T>,
-  ms = TRANSCRIPTION_DEADLINE_MS,
+  ms = DEFAULT_TRANSCRIPTION_CLIENT_TIMEOUT_MS,
 ) {
   try {
     const result = await withinDeadline(request, ms);
@@ -48,13 +48,15 @@ export async function getTranscriptForReview<T extends { ok: boolean; message?: 
     return {
       mode: "manual" as const,
       message: result.message ?? "Automatic transcription is unavailable.",
-      retryable: result.code === "INVALID_RESPONSE",
+      retryable: result.code === "INVALID_RESPONSE" || result.code === "TRANSCRIPTION_UNAVAILABLE",
+      code: result.code,
     };
   } catch {
     return {
       mode: "manual" as const,
       message: "Automatic transcription did not finish.",
       retryable: false,
+      code: "CLIENT_TIMEOUT",
     };
   }
 }
