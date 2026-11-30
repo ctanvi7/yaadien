@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { Heart, Mic, Play, Search, X } from "lucide-react";
+import { Heart, Mic, MoreHorizontal, Play, Search, Trash2, X } from "lucide-react";
 import { motion } from "motion/react";
 import { useState } from "react";
 import { BottomNav, StorybookShell } from "@/components/StorybookChrome";
@@ -28,7 +28,54 @@ export const Route = createFileRoute("/stories/")({
 });
 
 function MyStoriesScreen() {
-  const { stories, toggleFavorite } = useStorybook();
+  const { stories, toggleFavorite, removePersonalStory } = useStorybook();
+  const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [deletingStory, setDeletingStory] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+
+  const confirmDeleteStory = async (storyId: string, title: string) => {
+    if (deletingStory) return;
+    if (!window.confirm(`Delete “${title}” permanently? This also deletes its original voice recording and illustrations from this browser. This cannot be undone.`)) return;
+    setDeletingStory(storyId);
+    setDeleteError("");
+    try {
+      await removePersonalStory(storyId);
+      setOpenMenu(null);
+    } catch {
+      setDeleteError("Could not delete this story. It is still saved; please try again.");
+    } finally {
+      setDeletingStory(null);
+    }
+  };
+
+  const deleteMenu = (story: (typeof stories)[number]) =>
+    story.isSample ? null : (
+      <div className="relative shrink-0">
+        <button
+          type="button"
+          aria-label={`More options for ${story.title}`}
+          aria-expanded={openMenu === story.id}
+          aria-haspopup="true"
+          onClick={() => setOpenMenu((current) => current === story.id ? null : story.id)}
+          className="flex h-10 w-10 items-center justify-center rounded-full text-ink hover:bg-parchment-deep focus-visible:outline-2 focus-visible:outline-sage"
+        >
+          <MoreHorizontal className="h-5 w-5" />
+        </button>
+        {openMenu === story.id && (
+          <div className="absolute right-0 top-full z-30 min-w-44 rounded-xl border border-border bg-card p-1.5 shadow-lg">
+            <button
+              type="button"
+              disabled={deletingStory !== null}
+              onClick={() => void confirmDeleteStory(story.id, story.title)}
+              className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm text-terracotta hover:bg-parchment-deep disabled:opacity-50"
+            >
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+              {deletingStory === story.id ? "Deleting…" : "Delete story"}
+            </button>
+          </div>
+        )}
+      </div>
+    );
   const [filter, setFilter] = useState<FilterTab>("all");
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -133,6 +180,8 @@ function MyStoriesScreen() {
         </Link>
       </div>
 
+      {deleteError && <p role="alert" className="mx-5 mb-2 rounded-lg bg-parchment-deep px-3 py-2 text-sm text-terracotta">{deleteError}</p>}
+
       {/* Bookshelf Content */}
       <main className="flex-1 space-y-4 px-5 pb-6">
         {filteredStories.length === 0 ? (
@@ -197,6 +246,7 @@ function MyStoriesScreen() {
                       }`}
                     />
                   </button>
+                  {deleteMenu(featuredStory)}
                 </div>
               </motion.article>
             )}
@@ -246,6 +296,7 @@ function MyStoriesScreen() {
                       }`}
                     />
                   </button>
+                  {deleteMenu(story)}
                 </article>
               ))}
             </div>
