@@ -33,6 +33,7 @@ import {
   finishApprovedStorybook,
   illustrateStorybook,
   withStoryPreparation,
+  PERSONAL_PLACEHOLDER,
 } from "./storybook-pipeline";
 import { INITIAL_STORIES, type StoryItem, type StoryScene } from "./story-data";
 
@@ -110,14 +111,14 @@ function hydratePersonalStory(
 
   const scenes: StoryScene[] = record.scenes.map((scene) => {
     let image = "";
-    if (scene.imageBlob && scene.imageStatus === "ready") {
+    if (scene.imageBlob?.size && scene.imageStatus === "ready") {
       image = URL.createObjectURL(scene.imageBlob);
       registerUrl(image);
     }
     return {
       id: scene.id,
       image,
-      ...(scene.placeholderImage ? { placeholderImage: scene.placeholderImage } : {}),
+      placeholderImage: PERSONAL_PLACEHOLDER,
       caption: scene.caption,
       originalCaption: scene.originalCaption,
       startSec: scene.startSec,
@@ -128,7 +129,7 @@ function hydratePersonalStory(
     };
   });
 
-  const firstReadyImage = scenes.find((s) => s.image)?.image ?? scenes[0]?.placeholderImage ?? "";
+  const firstReadyImage = scenes.find((s) => s.image)?.image ?? PERSONAL_PLACEHOLDER;
 
   return {
     id: record.id,
@@ -434,6 +435,7 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
               ? item
               : {
                   ...item,
+                  title: saved.title,
                   visualGuide: saved.visualGuide,
                   scenes: item.scenes.map((scene) => ({
                     ...scene,

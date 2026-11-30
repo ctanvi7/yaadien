@@ -1,3 +1,4 @@
+import { fallbackStoryTitle, storyLanguage } from "@/lib/story-language";
 import { recordIllustrationDiagnostics } from "@/lib/illustration-diagnostics";
 import {
   getTranscriptForReview,
@@ -126,6 +127,7 @@ function ProcessingWorkflow() {
   const [manualTranscript, setManualTranscript] = useState("");
   const [savingTranscript, setSavingTranscript] = useState(false);
   const [transcriptionFailed, setTranscriptionFailed] = useState(false);
+  const [canRetryTranscription, setCanRetryTranscription] = useState(false);
   const [isSavingAudioOnly, setIsSavingAudioOnly] = useState(false);
 
   const activeTranscription = useRef(false);
@@ -183,6 +185,7 @@ function ProcessingWorkflow() {
     if (!draft || draft.verbatimTranscript || activeTranscription.current) return;
     activeTranscription.current = true;
     setTranscriptionFailed(false);
+    setCanRetryTranscription(false);
     setStage("transcribing");
     setErrorMessage(null);
     try {
@@ -199,7 +202,7 @@ function ProcessingWorkflow() {
         })(),
       );
       if (review.mode === "manual") {
-        setErrorMessage(review.message);
+        setCanRetryTranscription(review.retryable);
         setTranscriptionFailed(true);
         setStage("error");
         return;
@@ -207,7 +210,7 @@ function ProcessingWorkflow() {
       const res = review.result;
       if (!res.ok) throw new Error(res.message);
       await patchDraft({
-        detectedLanguage: res.data.detectedLanguage,
+        detectedLanguage: storyLanguage(res.data.verbatimTranscript, res.data.detectedLanguage),
         verbatimTranscript: res.data.verbatimTranscript,
         approvedTranscript: res.data.verbatimTranscript,
         englishTranslation: res.data.englishTranslation,
@@ -258,6 +261,7 @@ function ProcessingWorkflow() {
     try {
       await patchDraft({
         ...review,
+        detectedLanguage: storyLanguage(review.verbatimTranscript, draft.verbatimTranscript ? draft.detectedLanguage : "Original speech"),
         ...(draft.verbatimTranscript
           ? { verbatimTranscript: draft.verbatimTranscript, corrected: true }
           : {}),
@@ -483,7 +487,9 @@ function ProcessingWorkflow() {
     if (!draft || isSavingAudioOnly) return;
     setIsSavingAudioOnly(true);
     try {
-      const title = audioOnlyTitle.trim() || "Recorded Family Memory";
+      const transcript = draft.approvedTranscript ?? draft.verbatimTranscript ?? "";
+      const language = storyLanguage(transcript, draft.detectedLanguage);
+      const title = audioOnlyTitle.trim() || fallbackStoryTitle(transcript, language);
       const dur = draft.durationSec;
       const slice = dur / 4;
       const words = (draft.approvedTranscript ?? "").trim().split(/\s+/).filter(Boolean);
@@ -492,11 +498,11 @@ function ProcessingWorkflow() {
         id: storyId,
         title,
         storyteller: "Family Elder",
-        language: draft.detectedLanguage,
+        language,
         era: "Personal Voice Recording",
         durationSec: draft.durationSec,
         summary: draft.summary ?? "Saved as a personal audio story without AI transcription.",
-        tags: ["Personal Audio", draft.detectedLanguage],
+        tags: ["Personal Audio", language],
         createdAt: new Date().toISOString(),
         isFavorite: false,
         isShared: false,
@@ -665,10 +671,7 @@ function ProcessingWorkflow() {
                 </span>
               </div>
               <p className="mt-2 font-serif text-base leading-relaxed text-ink">
-                Your voice recording ({formatTimecode(draft.durationSec)}) is saved safely on this
-                device, but{" "}
-                <code className="rounded bg-parchment-deep px-1 text-xs">GEMINI_API_KEY</code> is
-                not configured on the server.
+                Your voice recording ({formatTimecode(draft.durationSec)}) is saved on this device. Automatic transcription isn’t available.
               </p>
               <p className="mt-1.5 text-xs text-muted-foreground">
                 You can save your voice right now as a personal audio story, or try the separate
@@ -745,7 +748,7 @@ function ProcessingWorkflow() {
           </section>
         )}
 
-        {stage === "error" && (
+        {stage === "error" && !transcriptionFailed && (
           <section role="alert" className="storybook-card mt-5 w-full rounded-2xl p-4 text-left">
             <div className="flex items-center gap-2 text-terracotta">
               <AlertCircle className="h-4 w-4 shrink-0" />
@@ -802,10 +805,10 @@ function ProcessingWorkflow() {
               className="storybook-card mt-5 w-full rounded-2xl p-4 text-left"
               aria-label="Manual transcription"
             >
-              <p className="font-serif text-lg text-forest">
+              <p role={transcriptionFailed ? "status" : undefined} className="font-serif text-lg text-forest">
                 {editingTranscript
                   ? "Edit transcript"
-                  : "Automatic transcription is temporarily unavailable"}
+                  : "We saved your recording, but couldn’t transcribe it automatically."}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
                 Your original recording is saved. Listen below, then type or use your device’s
@@ -837,6 +840,18 @@ function ProcessingWorkflow() {
               >
                 Review transcript
               </button>
+              {transcriptionFailed && (
+                <div className="mt-3 flex flex-wrap gap-2 text-sm">
+                  {canRetryTranscription && (
+                    <button type="button" className="min-h-11 px-2 text-forest underline" onClick={() => void runTranscription()}>
+                      Retry transcription
+                    </button>
+                  )}
+                  <button type="button" disabled={isSavingAudioOnly} className="min-h-11 px-2 text-forest underline" onClick={() => void handleSaveAudioOnlyStory()}>
+                    Save as an audio-only memory
+                  </button>
+                </div>
+              )}
             </section>
           )}
 
@@ -851,7 +866,7 @@ function ProcessingWorkflow() {
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold tracking-wider uppercase text-forest">
-                  Review Your Memory · {draft.detectedLanguage}
+                  Story language: {storyLanguage(draft.approvedTranscript ?? draft.verbatimTranscript ?? "", draft.detectedLanguage)}
                 </span>
                 <button
                   type="button"

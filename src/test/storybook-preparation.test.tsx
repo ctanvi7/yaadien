@@ -99,3 +99,19 @@ it("immediately offers the saved story when generation stopped or a refresh inte
   expect(screen.getByText(/original voice are safely saved/)).toBeTruthy();
   expect(navigate).not.toHaveBeenCalled();
 });
+
+it("shows the planning status without waiting cards until painting begins", async () => {
+  vi.useFakeTimers();
+  active.mockReturnValue(true);
+  load.mockResolvedValue({ ...story(0), planning: "started" });
+  render(<StorybookPreparation storyId="memory-test" />);
+  await act(async () => {});
+  expect(screen.getByText("Understanding your memory")).toBeTruthy();
+  expect(screen.queryByRole("list", { name: "Watercolor page progress" })).toBeNull();
+  load.mockResolvedValue(story(2));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(750);
+  });
+  expect(screen.getByText("Painting your storybook…")).toBeTruthy();
+  expect(screen.getByText("Painting page 3.")).toBeTruthy();
+});

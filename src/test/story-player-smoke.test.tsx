@@ -52,6 +52,8 @@ it("opens a saved book silently and follows the audio after pausing, seeking and
   const audio = container.querySelector("audio")!;
   expect(audio.src).toBe("blob:original-voice");
   expect(audio.autoplay).toBe(false);
+  expect(screen.queryByRole("button", { name: "Toggle ambient monsoon rain sound" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Illustration diagnostics" })).toBeNull();
   expect(screen.getByRole("button", { name: "Play story narration" })).toBeTruthy();
 
   const shown = () => container.querySelector("mark")?.textContent;
@@ -73,6 +75,10 @@ it("opens a saved book silently and follows the audio after pausing, seeking and
   expect(
     screen.getByRole("button", { name: "Toggle larger caption text" }).getAttribute("aria-pressed"),
   ).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Show English captions" }));
+  expect(screen.getByText("Grandma told a story.")).toBeTruthy();
+  expect(audio.src).toBe("blob:original-voice");
+  fireEvent.click(screen.getByRole("button", { name: "Show Hindi captions" }));
   fireEvent.change(screen.getByLabelText("Caption mode"), { target: { value: "follow" } });
   audio.currentTime = 12;
   fireEvent.seeked(audio);

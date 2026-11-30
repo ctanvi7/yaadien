@@ -1,5 +1,5 @@
 import { IllustrationDiagnosticsPanel } from "@/components/IllustrationDiagnosticsPanel";
-import { isIllustratingStory } from "@/lib/storybook-pipeline";
+import { isIllustratingStory, PERSONAL_PLACEHOLDER } from "@/lib/storybook-pipeline";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ChevronLeft,
@@ -65,6 +65,8 @@ function StoryPlayback({ story }: { story: StoryItem }) {
   const reduceMotion = useReducedMotion();
   const animateWords = settings.gentleAnimations && !reduceMotion;
   const audioRef = useRef<HTMLAudioElement>(null);
+  const captionRef = useRef<HTMLParagraphElement>(null);
+  const [brokenImage, setBrokenImage] = useState("");
   const [isPlaying, setIsPlaying] = useState(!personal && settings.autoPlayStories);
   const [currentSec, setCurrentSec] = useState(personal ? 0 : 12);
   const [mediaDuration, setMediaDuration] = useState<number>();
@@ -93,6 +95,11 @@ function StoryPlayback({ story }: { story: StoryItem }) {
   );
   const revealed = revealNarrationCaption(narration, currentSec >= duration ? activeScene.endSec : currentSec);
 
+
+  useEffect(() => {
+    const caption = captionRef.current;
+    if (caption) caption.scrollTop = personal && !fullCaptions ? caption.scrollHeight : 0;
+  }, [personal, fullCaptions, revealed.before, revealed.current, activeScene.id, captionText, largeFont]);
 
   useEffect(() => {
     if (personal || !isPlaying) return;
@@ -200,10 +207,11 @@ function StoryPlayback({ story }: { story: StoryItem }) {
         }`}
       >
         <AnimatePresence mode="wait">
-          {activeScene.image ? (
+          {activeScene.image && activeScene.image !== brokenImage ? (
             <motion.img
               key={activeScene.id}
               src={activeScene.image}
+              onError={() => setBrokenImage(activeScene.image)}
               alt={activeScene.caption}
               initial={settings.gentleAnimations ? { opacity: 0.35, scale: 1.03 } : false}
               animate={{ opacity: 1, scale: 1 }}
@@ -214,14 +222,16 @@ function StoryPlayback({ story }: { story: StoryItem }) {
           ) : (
             <motion.div key={activeScene.id} className="paper-surface relative h-full">
               <img
-                src={activeScene.placeholderImage ?? "/illustrations/storybook-cottage.png"}
+                src={personal ? PERSONAL_PLACEHOLDER : activeScene.placeholderImage ?? PERSONAL_PLACEHOLDER}
                 alt=""
                 className="h-full w-full object-cover"
               />
               <span className="absolute inset-x-4 top-20 mx-auto w-fit rounded-full bg-parchment px-3 py-1 text-center text-xs font-medium text-forest">
                 {activeScene.imageStatus === "generating" && isIllustratingStory(story.id)
                   ? "Painting this page…"
-                  : "Watercolor placeholder"}
+                  : activeScene.imageStatus === "failed" || activeScene.imageStatus === "generating" || Boolean(activeScene.image)
+                    ? "This illustration isn’t ready yet."
+                    : "Unillustrated page"}
               </span>
             </motion.div>
           )}
@@ -267,13 +277,11 @@ function StoryPlayback({ story }: { story: StoryItem }) {
 
         {/* Synchronized subtitle caption card */}
         <div className="absolute inset-x-4 bottom-4 z-10">
-          <button
-            type="button"
-            onClick={() => setShowOriginalScript((s) => !s)}
-            className="w-full rounded-2xl bg-ink/72 px-4 py-3 text-center text-parchment shadow-lg backdrop-blur-sm transition-all"
-          >
+          <div className="w-full rounded-2xl bg-ink/80 px-4 py-2 text-center text-parchment shadow-lg backdrop-blur-sm">
             <p
-              className={`font-serif leading-snug transition-all ${personal ? "max-h-24 min-h-[2.5em] overflow-y-auto break-words" : ""} ${
+              ref={captionRef}
+              tabIndex={personal && (fullCaptions || largeFont) ? 0 : undefined}
+              className={`font-serif leading-snug transition-all ${personal ? `min-h-[2.5em] overflow-y-auto break-words ${fullCaptions || largeFont ? "max-h-28" : "max-h-[2.6em]"}` : ""} ${
                 largeFont ? "text-xl" : "text-[17px]"
               }`}
             >
@@ -295,19 +303,16 @@ function StoryPlayback({ story }: { story: StoryItem }) {
                 </>
               ) : captionText}
             </p>
-            <span className="mt-1 block text-[10px] tracking-wider uppercase text-parchment/75">
-              Scene {currentSceneIndex + 1} of {story.scenes.length}
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-x-2 text-xs text-parchment/90">
+              <span>Page {currentSceneIndex + 1} of {story.scenes.length}</span>
               {activeScene.caption !== activeScene.originalCaption && (
-                <>
-                  {" "}
-                  · Tap for{" "}
-                  {showOriginalScript
-                    ? "English"
-                    : originalCaptionLanguage(activeScene.originalCaption, story.language)}
-                </>
+                <button type="button" onClick={() => setShowOriginalScript((value) => !value)}
+                  className="min-h-9 rounded px-2 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
+                  {showOriginalScript ? "Show English captions" : `Show ${originalCaptionLanguage(activeScene.originalCaption, story.language)} captions`}
+                </button>
               )}
-            </span>
-          </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -403,7 +408,7 @@ function StoryPlayback({ story }: { story: StoryItem }) {
         )}
 
         {/* Utility row: Aa font size + Monsoon ambient audio */}
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setLargeFont((v) => !v)}
@@ -423,7 +428,7 @@ function StoryPlayback({ story }: { story: StoryItem }) {
               Caption mode
               <select value={fullCaptions ? "full" : "follow"}
                 onChange={(event) => setFullCaptions(event.target.value === "full")}
-                className="rounded-md border border-border bg-parchment px-2 py-1">
+                className="min-h-11 rounded-md border border-border bg-parchment px-2 py-1">
                 <option value="follow">Follow narration</option>
                 <option value="full">Full captions</option>
               </select>
@@ -440,6 +445,7 @@ function StoryPlayback({ story }: { story: StoryItem }) {
             </Link>
           )}
 
+          {!personal && story.id === "paper-boats" && (
           <button
             type="button"
             onClick={() => setAmbientRainOn((v) => !v)}
@@ -454,6 +460,7 @@ function StoryPlayback({ story }: { story: StoryItem }) {
             {ambientRainOn ? <CloudRain className="h-4 w-4" /> : <Music className="h-4 w-4" />}
             <span>{ambientRainOn ? "Rain On" : "Monsoon"}</span>
           </button>
+          )}
         </div>
       </section>
     </StorybookShell>

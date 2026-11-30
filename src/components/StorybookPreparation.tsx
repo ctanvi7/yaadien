@@ -58,6 +58,10 @@ export function StorybookPreparation({ storyId }: { storyId: string }) {
   }, [navigate, storiesReady, storyId]);
 
   const state = snapshot?.progress.state ?? "planning";
+  const planning = state === "planning" && !missing;
+  const paintingPage = snapshot?.story.scenes.findIndex(
+    (scene) => scene.imageStatus === "generating",
+  );
   const stopped = state === "partial" || state === "failed";
   const pageFailed = snapshot?.story.scenes.some((scene) => scene.imageStatus === "failed");
   const planningFailed = snapshot?.story.planning === "failed";
@@ -67,11 +71,20 @@ export function StorybookPreparation({ storyId }: { storyId: string }) {
     <StorybookShell className="px-6 pt-12 pb-8">
       <main className="mx-auto flex w-full max-w-sm flex-1 flex-col items-center justify-center gap-6 text-center">
         <div className="rounded-full bg-forest/10 p-5 text-forest">
-          <Paintbrush aria-hidden="true" className="h-8 w-8 motion-safe:animate-pulse" />
+          <Paintbrush
+            aria-hidden="true"
+            className={`h-8 w-8 ${!stopped && !missing && state !== "complete" ? "motion-safe:animate-pulse" : ""}`}
+          />
         </div>
         <div role="status" aria-live="polite">
           <h1 className="font-serif text-3xl font-semibold text-ink">
-            {state === "complete" ? "Your storybook is ready" : "Painting your storybook…"}
+            {state === "complete"
+              ? "Your storybook is ready"
+              : planning
+                ? "Understanding your memory"
+                : stopped
+                  ? "Your voice story is ready"
+                  : "Painting your storybook…"}
           </h1>
           <p className="mt-2 text-sm text-ink/80">
             {missing
@@ -79,20 +92,30 @@ export function StorybookPreparation({ storyId }: { storyId: string }) {
               : stopped || planningFailed || pageFailed
                 ? "Your story and original voice are safely saved. Some illustrations are still missing."
                 : state === "planning"
-                  ? "Planning four watercolor pages from your story."
+                  ? "Finding the people, places, and moments that matter."
                   : `${snapshot?.progress.ready ?? 0} of 4 watercolor pages saved.`}
           </p>
+          {state === "illustrating" && !pageFailed && !planningFailed && (
+            <p className="mt-1 text-sm text-ink/80">
+              {paintingPage !== undefined && paintingPage >= 0
+                ? `Painting page ${paintingPage + 1}.`
+                : "Bringing four moments to life in watercolor."}
+            </p>
+          )}
+
           {snapshot && (stopped || planningFailed || pageFailed) && (
-            <p className="mt-2 text-sm text-ink/80">{snapshot.progress.ready} of 4 watercolor pages saved.</p>
+            <p className="mt-2 text-sm text-ink/80">
+              {snapshot.progress.ready} of 4 watercolor pages saved.
+            </p>
           )}
         </div>
-        {!missing && (
+        {!missing && !planning && (
           <ol aria-label="Watercolor page progress" className="grid w-full grid-cols-4 gap-2">
             {Array.from({ length: 4 }, (_, index) => {
               const scene = snapshot?.story.scenes[index];
               const ready = scene?.imageStatus === "ready" && Boolean(scene.imageBlob?.size);
               const label = ready
-                ? "Saved"
+                ? "Ready"
                 : scene?.imageStatus === "failed" || stopped
                   ? "Unfinished"
                   : scene?.imageStatus === "generating"
@@ -117,7 +140,7 @@ export function StorybookPreparation({ storyId }: { storyId: string }) {
         )}
         {showChoice && !stopped && !planningFailed && !pageFailed && !missing && (
           <p className="text-sm text-ink/80">
-            Your storybook is still being painted. You can open it now or continue waiting.
+            Your story and voice are safe. The illustrations are taking a little longer.
           </p>
         )}
         {showOpen && (
