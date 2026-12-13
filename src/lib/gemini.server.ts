@@ -893,7 +893,53 @@ export async function runGenerateStoryScenes(
       message: "AI scene plan did not return a valid sequence of scenes.",
       ...diagnostics(),
     };
-  const plan = checkStoryboard(parsed.data, input.approvedTranscript);
+  let plan = checkStoryboard(parsed.data, input.approvedTranscript);
+  // One invalid quote or visual detail used to discard every valid page.
+  // Give the planner one bounded repair attempt before falling back to the
+  // deliberately conservative local scene recognizer.
+  const repairBudget = cfg.textTimeoutMs - (Date.now() - started);
+  if (!plan && repairBudget > 3_000) {
+    const repairPrompt = [
+      prompt,
+      "REPAIR PASS: The previous storyboard failed strict transcript-grounding validation.",
+      "Return a completely fresh storyboard from the approved transcript, not the previous output.",
+      "Every visualSpec.sourceQuote, every objectQuotes entry, and every character.sourceQuote MUST be an exact, contiguous substring of the approved transcript (including script and punctuation). Never translate these evidence quotes.",
+      "Use objects: [] and objectQuotes: [] whenever an object cannot be quoted exactly.",
+      "Keep all visual descriptions in English, including cast, action, setting, framing, appearance, character profiles, and imagePrompt if present.",
+      "Every visibleCharacterIds entry must match a declared character id. characterCount must be null or the exact count of those ids.",
+      "For a story with many events, preserve chronology and do not add invented details to make pages visually interesting.",
+    ].join("\n");
+    const repaired = await postGenerateContent(
+      { ...cfg, textTimeoutMs: repairBudget },
+      planningModel,
+      {
+        contents: [{ role: "user", parts: [{ text: repairPrompt }] }],
+        generationConfig: {
+          temperature: 0,
+          thinkingConfig: speechThinkingConfig(planningModel),
+          responseMimeType: "application/json",
+          responseJsonSchema: storyboardResponseSchema,
+        },
+      },
+      "scene planning",
+      fetchImpl,
+      (timing) => {
+        attempts++;
+        last = timing;
+      },
+    );
+    if (repaired.ok) {
+      try {
+        const repairedBody = JSON.parse(extractJsonString(readFirstTextPart(repaired.payload) ?? ""));
+        const revised = providerScenePlanPayloadSchema.safeParse(repairedBody);
+        if (revised.success) {
+          plan = checkStoryboard(revised.data, input.approvedTranscript);
+        }
+      } catch {
+        // Preserve existing local fallback for invalid provider JSON.
+      }
+    }
+  }
   if (!plan)
     return {
       ok: false,
