@@ -213,10 +213,10 @@ function StoryPlayback({ story }: { story: StoryItem }) {
               src={activeScene.image}
               onError={() => setBrokenImage(activeScene.image)}
               alt={activeScene.caption}
-              initial={settings.gentleAnimations ? { opacity: 0.35, scale: 1.03 } : false}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0.35 }}
-              transition={{ duration: 0.65, ease: "easeOut" }}
+              initial={animateWords ? { opacity: 0.35, scale: 1.045, rotate: -0.45 } : false}
+              animate={{ opacity: 1, scale: 1, rotate: 0 }}
+              exit={animateWords ? { opacity: 0.35, scale: 1.012, rotate: 0.25 } : { opacity: 1 }}
+              transition={{ duration: animateWords ? 0.85 : 0, ease: "easeOut" }}
               className="h-full w-full object-cover"
             />
           ) : (
@@ -236,6 +236,50 @@ function StoryPlayback({ story }: { story: StoryItem }) {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* A light paper-cut vignette adds depth without modifying the watercolor artwork. */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            boxShadow:
+              "inset 0 0 0 8px rgba(255,248,227,0.07), inset 0 0 46px 12px rgba(53,46,38,0.14)",
+            background:
+              "linear-gradient(165deg, rgba(255,247,215,0.10), transparent 43%, rgba(59,44,58,0.08))",
+          }}
+        />
+        {/* A brief, decorative glimmer on each page turn; never loops during narration. */}
+        {animateWords && (
+          <motion.div
+            key={`page-glimmer-${activeScene.id}`}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 overflow-hidden"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: [0, 0.8, 0] }}
+            transition={{ duration: 1.85, times: [0, 0.35, 1], ease: "easeOut" }}
+          >
+            {[
+              { left: "19%", top: "28%", delay: 0.12, size: 5 },
+              { left: "74%", top: "19%", delay: 0.31, size: 4 },
+              { left: "83%", top: "62%", delay: 0.48, size: 3 },
+            ].map((glimmer) => (
+              <motion.span
+                key={glimmer.left}
+                className="absolute rounded-full bg-[#fff0b8]"
+                style={{
+                  left: glimmer.left,
+                  top: glimmer.top,
+                  width: glimmer.size,
+                  height: glimmer.size,
+                  boxShadow: "0 0 12px 3px rgba(252,225,153,0.65)",
+                }}
+                initial={{ scale: 0.4 }}
+                animate={{ scale: [0.4, 1.35, 0.4] }}
+                transition={{ duration: 1.4, delay: glimmer.delay, ease: "easeInOut" }}
+              />
+            ))}
+          </motion.div>
+        )}
 
         {/* Top overlay controls */}
         <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-between px-4 pt-4">
