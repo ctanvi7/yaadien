@@ -203,12 +203,12 @@ function MyStoriesScreen() {
                 <Link
                   to="/stories/$storyId"
                   params={{ storyId: featuredStory.id }}
-                  className="group relative block aspect-[16/11] w-full overflow-hidden"
+                  className="group relative block aspect-[16/11] w-full overflow-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sage"
                 >
                   <img
                     src={featuredStory.coverImage || "/illustrations/storybook-cottage.png"}
                     alt={featuredStory.title}
-                    className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                    className="h-full w-full object-cover transition-transform duration-500 motion-safe:group-hover:scale-[1.03] motion-safe:group-active:scale-[0.99] motion-reduce:transition-none"
                   />
                   <div className="absolute inset-0 flex items-center justify-center bg-ink/10">
                     <span className="flex h-12 w-12 items-center justify-center rounded-full bg-ink/55 text-parchment backdrop-blur-xs transition-transform group-hover:scale-105">
@@ -256,17 +256,17 @@ function MyStoriesScreen() {
               {secondaryStories.map((story) => (
                 <article
                   key={story.id}
-                  className="storybook-card flex items-center gap-3.5 overflow-hidden rounded-2xl p-2.5"
+                  className="storybook-card flex items-center gap-3.5 overflow-hidden rounded-2xl p-2.5 transition-shadow duration-300 motion-safe:hover:shadow-lg motion-reduce:transition-none"
                 >
                   <Link
                     to="/stories/$storyId"
                     params={{ storyId: story.id }}
-                    className="h-20 w-24 shrink-0 overflow-hidden rounded-xl"
+                    className="group h-20 w-24 shrink-0 overflow-hidden rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sage"
                   >
                     <img
                       src={story.coverImage || "/illustrations/storybook-cottage.png"}
                       alt={story.title}
-                      className="h-full w-full object-cover"
+                      className="h-full w-full object-cover transition-transform duration-500 motion-safe:group-hover:scale-[1.04] motion-safe:group-active:scale-[0.99] motion-reduce:transition-none"
                     />
                   </Link>
                   <Link
