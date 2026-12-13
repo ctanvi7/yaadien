@@ -1,12 +1,12 @@
+import { MIN_STORY_SCENES, MAX_STORY_SCENES } from "./story-limits";
 import { storyEvent } from "./story-events";
 import { YAADEIN_ART_BIBLE } from "./watercolor-prompt";
 import { fallbackStoryTitle, storyLanguage } from "./story-language";
 import { base64ToBlob } from "./audio-utils";
 import {
   buildLocalCharacterBible,
-  localVisualSpec,
+  planLocalVisualBeats,
   scopeLocalCharacters,
-  splitLocalStoryBeats,
 } from "./local-visual-plan";
 import type {
   PlanningDiagnostic,
@@ -23,7 +23,6 @@ import type {
 
 const DEFAULT_TRANSCRIPTION_CLIENT_TIMEOUT_MS = 45_000;
 export const PERSONAL_PLACEHOLDER = "/illustrations/unpainted-page.svg";
-export const WATERCOLOR_PLACEHOLDERS = Array<string>(4).fill(PERSONAL_PLACEHOLDER);
 
 class DeadlineError extends Error {}
 
@@ -45,7 +44,7 @@ export async function withinDeadline<T>(request: Promise<T>, ms: number): Promis
 }
 
 export async function getTranscriptForReview<
-  T extends { ok: boolean; message?: string; code?: string },
+  T extends { ok: boolean; message?: string; code?: string; partialTranscript?: string },
 >(request: Promise<T>, ms = DEFAULT_TRANSCRIPTION_CLIENT_TIMEOUT_MS) {
   try {
     const result = await withinDeadline(request, ms);
@@ -55,6 +54,7 @@ export async function getTranscriptForReview<
       message: result.message ?? "Automatic transcription is unavailable.",
       retryable: result.code === "INVALID_RESPONSE" || result.code === "TRANSCRIPTION_UNAVAILABLE",
       code: result.code,
+      partial: result.partialTranscript,
     };
   } catch {
     return {
@@ -79,27 +79,19 @@ type StoryDraft = Pick<
 > & { segments?: PersistedDraftRecord["segments"] };
 
 function fallbackPlan(transcript: string, duration: number, language: string): ScenePlanPayload {
-  const words = transcript.trim().split(/\s+/);
-  const beats = splitLocalStoryBeats(transcript);
+  const beats = planLocalVisualBeats(transcript, duration);
   return {
     title: fallbackStoryTitle(transcript, language),
     era: "Family Memory",
     tags: ["Family Memory"],
     visualGuide: "Keep only the people, action, objects and setting described in the scene.",
-    scenes: Array.from({ length: 4 }, (_, index) => {
-      const start = Math.floor((index * words.length) / 4);
-      const end = Math.floor(((index + 1) * words.length) / 4);
-      const caption =
-        (beats?.[index] ?? words.slice(start, end).join(" ")) ||
-        words[Math.min(start, words.length - 1)] ||
-        transcript;
-      const visualSpec = localVisualSpec(caption);
+    scenes: beats.map(({ caption, visualSpec }, index) => {
       return {
         id: `scene-${index + 1}`,
         caption,
         originalCaption: caption,
-        startSec: (index * duration) / 4,
-        endSec: ((index + 1) * duration) / 4,
+        startSec: (index * duration) / beats.length,
+        endSec: ((index + 1) * duration) / beats.length,
         imagePrompt: visualSpec?.action ?? "",
         ...(visualSpec ? { visualSpec } : {}),
       };
@@ -126,10 +118,12 @@ export async function openApprovedStorybook(
   const plan = fallbackPlan(approvedTranscript, duration, language);
   const illustrated = plan.scenes.filter((scene) => scene.visualSpec).length;
   storyEvent(
-    illustrated === 4 ? "fallback_planning_succeeded" : "fallback_planning_insufficient_evidence",
+    illustrated === plan.scenes.length
+      ? "fallback_planning_succeeded"
+      : "fallback_planning_insufficient_evidence",
     id,
     started,
-    `READY_${illustrated}_OF_4`,
+    `READY_${illustrated}_OF_${plan.scenes.length}`,
     false,
     illustrated > 0,
   );
@@ -166,7 +160,7 @@ export async function openApprovedStorybook(
         : {}),
       id: `scene-${index + 1}`,
       imageStatus: "fallback",
-      placeholderImage: WATERCOLOR_PLACEHOLDERS[index]!,
+      placeholderImage: PERSONAL_PLACEHOLDER,
     })),
   };
   await actions.save(story);
@@ -174,10 +168,23 @@ export async function openApprovedStorybook(
   return story;
 }
 
-// Keep the listening timeline and original captions stable while upgrading art.
-export function applyBackgroundPlan(story: PersistedPersonalStory, plan: ScenePlanPayload) {
+// A manual edit or existing artwork pins the local timeline.
+export function applyBackgroundPlan(
+  story: PersistedPersonalStory,
+  plan: ScenePlanPayload,
+): PersistedPersonalStory {
+  if (plan.scenes.length < MIN_STORY_SCENES || plan.scenes.length > MAX_STORY_SCENES) return story;
+  const pinned = story.scenes.some(
+    (scene) =>
+      scene.manuallyRequested ||
+      scene.imageCorrection ||
+      scene.imageBlob ||
+      scene.imageStatus !== "fallback",
+  );
+  if (pinned && story.scenes.length !== plan.scenes.length) return story;
   return {
     ...story,
+    tags: [...new Set([...story.tags, ...plan.tags])],
     title:
       plan.title.trim().replace(/\s+/g, " ").length <= 65 &&
       plan.title.trim().split(/\s+/).length <= 12 &&
@@ -189,19 +196,26 @@ export function applyBackgroundPlan(story: PersistedPersonalStory, plan: ScenePl
       ({ sourceQuote: _evidence, ...profile }) => profile,
     ),
     visualGuide: plan.visualGuide,
-    scenes: story.scenes.map((scene, index) => {
-      if (
-        scene.manuallyRequested ||
-        scene.imageCorrection ||
-        scene.imageStatus !== "fallback" ||
-        scene.imageBlob
-      )
-        return scene;
-      const planned = plan.scenes[index];
-      return planned?.visualSpec
-        ? { ...scene, imagePrompt: planned.imagePrompt, visualSpec: planned.visualSpec }
-        : scene;
-    }),
+    scenes: !pinned
+      ? plan.scenes.map((page, index) => ({
+          ...page,
+          id: `scene-${index + 1}`,
+          imageStatus: "fallback" as const,
+          placeholderImage: PERSONAL_PLACEHOLDER,
+        }))
+      : story.scenes.map((scene, index) => {
+          if (
+            scene.manuallyRequested ||
+            scene.imageCorrection ||
+            scene.imageStatus !== "fallback" ||
+            scene.imageBlob
+          )
+            return scene;
+          const planned = plan.scenes[index];
+          return planned?.visualSpec
+            ? { ...scene, imagePrompt: planned.imagePrompt, visualSpec: planned.visualSpec }
+            : scene;
+        }),
   };
 }
 
@@ -284,7 +298,8 @@ export function getStoryPreparation(story: PersistedPersonalStory, active: boole
   const ready = story.scenes.filter(
     (scene) => scene.imageStatus === "ready" && Boolean(scene.imageBlob?.size),
   ).length;
-  if (story.scenes.length === 4 && ready === 4) return { state: "complete", ready } as const;
+  if (story.scenes.length > 0 && ready === story.scenes.length)
+    return { state: "complete", ready } as const;
   if (active) {
     return {
       state:
@@ -327,7 +342,7 @@ export async function illustrateStorybook(
   ).length;
   // Reserve one full request window per page. The browser window includes
   // provider timeout, optional review/repair and time to return the result.
-  const batchBudgetMs = 4 * IMAGE_REQUEST_BUDGET_MS;
+  const batchBudgetMs = story.scenes.length * IMAGE_REQUEST_BUDGET_MS;
   const deadline = batchStarted + batchBudgetMs;
   let stop: string | undefined = imageAvailable ? undefined : "AI_NOT_CONFIGURED";
   try {
@@ -475,10 +490,10 @@ export async function illustrateStorybook(
   } finally {
     if (stop) storyEvent("image_batch_stopped", story.id, batchStarted, stop, false, false);
     storyEvent(
-      ready === 4 ? "storybook_ready" : "storybook_partial",
+      ready === story.scenes.length ? "storybook_ready" : "storybook_partial",
       story.id,
       batchStarted,
-      `READY_${ready}_OF_4`,
+      `READY_${ready}_OF_${story.scenes.length}`,
       false,
       true,
     );

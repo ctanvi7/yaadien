@@ -1,3 +1,4 @@
+import { MAX_STORY_SCENES } from "./story-limits";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import {
@@ -12,7 +13,7 @@ const transcribeInputSchema = z.object({
   audioBase64: z.string().min(1).max(MAX_AUDIO_BASE64_CHARS),
   mimeType: z.string().min(3).max(100),
   durationSec: z.number().min(0.1).max(1800),
-  languageHint: z.string().min(1).max(60),
+  languageHint: z.string().min(1).max(60).optional(),
 });
 
 const correctionInputSchema = z
@@ -47,7 +48,13 @@ const sceneImageInputSchema = z.object({
   visualGuide: z.string().min(1).max(1500),
   scenePrompt: z.string().min(1).max(1200),
   sceneCaption: z.string().min(1).max(600).optional(),
-  sceneIndex: z.number().int().min(0).max(3),
+  sceneIndex: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_STORY_SCENES - 1),
+  // Image retries can target older books below the new generation minimum.
+  sceneCount: z.number().int().positive().max(MAX_STORY_SCENES),
   visualSpec: sceneVisualSpecSchema.optional(),
   artBible: storyArtBibleSchema.optional(),
   characterBible: z.array(storyCharacterSchema).max(12).optional(),

@@ -34,13 +34,15 @@ vi.mock("@/lib/storybook-pipeline", async (importActual) => ({
   isPreparingStory: active,
 }));
 
-function story(ready: number, lastBlob = true): PersistedPersonalStory {
+function story(ready: number, lastBlob = true, total = 4): PersistedPersonalStory {
   return {
     id: "memory-test",
     planning: "finished",
-    scenes: Array.from({ length: 4 }, (_, index) => ({
+    scenes: Array.from({ length: total }, (_, index) => ({
       imageStatus: index < ready ? "ready" : "generating",
-      ...(index < ready && (index < 3 || lastBlob) ? { imageBlob: new Blob(["image"]) } : {}),
+      ...(index < ready && (index < total - 1 || lastBlob)
+        ? { imageBlob: new Blob(["image"]) }
+        : {}),
     })),
   } as PersistedPersonalStory;
 }
@@ -51,14 +53,14 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("auto-opens only after the fourth actual image is saved", async () => {
+it.each([2, 4, 8, 12])("auto-opens only after all %i actual images are saved", async (total) => {
   vi.useFakeTimers();
   active.mockReturnValue(true);
-  load.mockResolvedValue(story(4, false));
+  load.mockResolvedValue(story(total, false, total));
   render(<StorybookPreparation storyId="memory-test" />);
   await act(async () => {});
   expect(navigate).not.toHaveBeenCalled();
-  load.mockResolvedValue(story(4));
+  load.mockResolvedValue(story(total, true, total));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(750);
   });
@@ -69,7 +71,7 @@ it("auto-opens only after the fourth actual image is saved", async () => {
   });
 });
 
-it("offers early opening after 20 seconds while a two-page book is still painting", async () => {
+it("offers early opening after 20 seconds while two pages are still painting", async () => {
   vi.useFakeTimers();
   active.mockReturnValue(true);
   load.mockResolvedValue(story(2));

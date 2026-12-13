@@ -33,6 +33,8 @@ export interface PersistedDraftRecord {
   detectedLanguage: string;
   recordedAt: string;
   transcriptionState?: "started" | "settled" | "manual";
+  transcriptionAttempt?: string;
+  languageHint?: string;
   verbatimTranscript?: string;
   approvedTranscript?: string;
   englishTranslation?: string;

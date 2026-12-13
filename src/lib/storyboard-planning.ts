@@ -1,8 +1,13 @@
+import { MIN_STORY_SCENES, MAX_STORY_SCENES } from "./story-limits";
 import { describeCharacter } from "./watercolor-prompt";
 import type { ScenePlanPayload } from "./gemini-types";
 
 const string = { type: "string" };
-const array = (items: object, maxItems: number) => ({ type: "array", items, maxItems });
+const array = (items: object, maxItems?: number) => ({
+  type: "array",
+  items,
+  ...(maxItems === undefined ? {} : { maxItems }),
+});
 const record = (properties: Record<string, object>, optional: string[] = []) => ({
   type: "object",
   properties,
@@ -30,6 +35,8 @@ export const storyboardResponseSchema = record({
     ),
     12,
   ),
+  // Gemini expands bounded arrays into grammar states. The full 12-page
+  // schema exceeds its serving limit, so enforce the ceiling in both Zod schemas.
   scenes: {
     ...array(
       record({
@@ -59,14 +66,13 @@ export const storyboardResponseSchema = record({
           ["mood", "colorHints", "mustKeepVisible", "mustAvoid"],
         ),
       }),
-      4,
     ),
-    minItems: 4,
+    minItems: MIN_STORY_SCENES,
   },
 });
 
 export const STORYBOARD_DIRECTION = [
-  "You are an expert children's storybook storyboard artist and visual director. Plan exactly four chronological drawable pages.",
+  `Plan ${MIN_STORY_SCENES} to ${MAX_STORY_SCENES} chronological drawable pages. Choose natural visual beats from meaningful actions, changes of people, place or time and narrative turning points. Group related details. Use transcript length and audio duration for pacing only. Give distinct events separate pages. For brief memories use the minimum: establish the people, show the setting, focus on the action and close on a detail of the same moment. Vary framing while reusing literal evidence. Never invent an event, reaction or person to fill a page.`,
   "The approved transcript is the sole authority on people, relationships, ages, clothes, locations, objects and events. Narration language never determines culture, clothing, or ethnicity. Keep visual facts neutral where the transcript is silent.",
   "Storyboard what is physically visible. Give each page one clear verb and choose a close-up, medium, or establishing shot. Keep the action and essential objects large and clearly visible, with little empty space. Include 1–3 essential visible objects when supported (otherwise an empty list), and only the cast present in this moment. Skip vague emotional summaries. Keep watercolor style out of all fields.",
   "Build a character bible once: stable IDs, identity description (140 chars), ageGroup and gender (60 chars each), and hair, clothing and identityCues (100 chars each). Quote the approved passage supporting those details in sourceQuote. Omit unsupported appearance fields; never guess clothing, coverings, ages or gender. Use only visible IDs on each page and null for unknown characterCount.",
@@ -104,7 +110,7 @@ const exampleMotifs = [
   { depiction: /\bpumpkins?\b/i, evidence: /\bpumpkins?\b|कद्दू|ಕುಂಬಳಕಾಯಿ/iu },
   {
     depiction: /\bpaper boats?\b/i,
-    evidence: /\bpaper boats?\b|काग[ज़ज].{0,12}नाव|ಕಾಗದದ.{0,12}ದೋಣಿ/iu,
+    evidence: /\bpaper boats?\b|कागज़?.{0,12}नाव|ಕಾಗದದ.{0,12}ದೋಣಿ/iu,
   },
 ];
 
@@ -245,5 +251,18 @@ export function checkStoryboard(
       },
     });
   }
+  // Repeated perspectives of a short event must stay together. Ambiguous
+  // quotes (e.g. repeated dialogue) cannot safely anchor a reorder.
+  const offsets = new Map(
+    scenes.map((scene) => {
+      const quote = normalize(scene.visualSpec.sourceQuote!);
+      return [
+        scene,
+        source.indexOf(quote) === source.lastIndexOf(quote) ? source.indexOf(quote) : -1,
+      ] as const;
+    }),
+  );
+  if ([...offsets.values()].every((offset) => offset >= 0))
+    scenes.sort((a, b) => offsets.get(a)! - offsets.get(b)!);
   return { ...plan, scenes };
 }

@@ -38,7 +38,9 @@ export function StorybookPreparation({ storyId }: { storyId: string }) {
         return;
       }
       const active =
-        isPreparingStory(storyId) || ((story.planning === "pending" || story.illustrationState === "queued") && Date.now() < queuedUntil);
+        isPreparingStory(storyId) ||
+        ((story.planning === "pending" || story.illustrationState === "queued") &&
+          Date.now() < queuedUntil);
       const progress = getStoryPreparation(story, active);
       if (progress.state === "complete") {
         setSnapshot({ story, progress });
@@ -93,29 +95,30 @@ export function StorybookPreparation({ storyId }: { storyId: string }) {
                 ? "Your story and original voice are safely saved. Some paintings couldn’t be completed."
                 : state === "planning"
                   ? "Finding the people, places, and moments that matter."
-                  : `${snapshot?.progress.ready ?? 0} of 4 watercolor pages saved.`}
+                  : `${snapshot?.progress.ready ?? 0} of ${snapshot?.story.scenes.length ?? 0} watercolor pages saved.`}
           </p>
           {state === "illustrating" && planningFailed && !pageFailed && (
-            <p className="mt-1 text-sm text-ink/80">Preparing your storybook using your saved words.</p>
+            <p className="mt-1 text-sm text-ink/80">
+              Preparing your storybook using your saved words.
+            </p>
           )}
           {state === "illustrating" && !pageFailed && !planningFailed && (
             <p className="mt-1 text-sm text-ink/80">
               {paintingPage !== undefined && paintingPage >= 0
                 ? `Painting page ${paintingPage + 1}.`
-                : "Bringing four moments to life in watercolor."}
+                : "Bringing your moments to life in watercolor."}
             </p>
           )}
 
           {snapshot && (stopped || planningFailed || pageFailed) && (
             <p className="mt-2 text-sm text-ink/80">
-              {snapshot.progress.ready} of 4 watercolor pages saved.
+              {snapshot.progress.ready} of {snapshot.story.scenes.length} watercolor pages saved.
             </p>
           )}
         </div>
         {!missing && !planning && (
           <ol aria-label="Watercolor page progress" className="grid w-full grid-cols-4 gap-2">
-            {Array.from({ length: 4 }, (_, index) => {
-              const scene = snapshot?.story.scenes[index];
+            {snapshot?.story.scenes.map((scene, index) => {
               const ready = scene?.imageStatus === "ready" && Boolean(scene.imageBlob?.size);
               const label = ready
                 ? "Ready"

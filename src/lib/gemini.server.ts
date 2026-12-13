@@ -1,3 +1,4 @@
+import { splitLocalStoryBeats } from "./local-visual-plan";
 import {
   redactIllustrationDiagnostics,
   type IllustrationDiagnostics,
@@ -20,7 +21,14 @@ import {
 } from "./cloudflare-image.server";
 import { readQuotaResponse } from "./gemini-quota";
 import { sniffRecordingMime } from "./audio-utils";
-import { prepareTranscriptReview } from "./transcript-review";
+import { normalizeLanguage } from "./story-language";
+import {
+  parseSpeechResponse,
+  speechErrorCode,
+  speechInstruction,
+  speechResponseSchema,
+  transcriptionResult,
+} from "./speech-response";
 import {
   MAX_AUDIO_BASE64_CHARS,
   correctionPayloadSchema,
@@ -112,11 +120,15 @@ export function readGeminiConfig(
   };
 }
 
+function hasCloudflareCredentials(cfg: GeminiRuntimeConfig): boolean {
+  return /^[a-f0-9]{32}$/i.test(cfg.cloudflareAccountId) && Boolean(cfg.cloudflareApiToken);
+}
+
 function hasImageCredentials(cfg: GeminiRuntimeConfig): boolean {
   if (cfg.imageProvider === "cloudflare") {
-    return /^[a-f0-9]{32}$/i.test(cfg.cloudflareAccountId) && Boolean(cfg.cloudflareApiToken);
+    return hasCloudflareCredentials(cfg);
   }
-  return cfg.imageProvider === "gemini" && Boolean(cfg.apiKey);
+  return cfg.imageProvider === "gemini" && (Boolean(cfg.apiKey) || hasCloudflareCredentials(cfg));
 }
 
 export function getGeminiStatus(
@@ -128,9 +140,10 @@ export function getGeminiStatus(
     transcriptionConfigured: Boolean(cfg.apiKey || (cfg.sttUrl && cfg.sttModel)),
     transcriptionModel: cfg.transcriptionModel,
     // Retry delays are already charged to the Gemini generation budget.
-    transcriptionClientTimeoutMs: (cfg.apiKey ? MODEL_CHECK_TIMEOUT_MS + cfg.transcriptionTimeoutMs : 0)
-      + (cfg.sttUrl && cfg.sttModel ? Math.min(cfg.transcriptionTimeoutMs, 25_000) : 0)
-      + 10_000,
+    transcriptionClientTimeoutMs:
+      (cfg.apiKey ? MODEL_CHECK_TIMEOUT_MS + cfg.transcriptionTimeoutMs : 0) +
+      (cfg.sttUrl && cfg.sttModel ? Math.min(cfg.transcriptionTimeoutMs, 25_000) : 0) +
+      10_000,
     textModel: cfg.textModel,
     imageModel: cfg.imageProvider === "cloudflare" ? CLOUDFLARE_IMAGE_MODEL : cfg.imageModel,
     imageConfigured: hasImageCredentials(cfg),
@@ -245,10 +258,16 @@ async function callProvider(
     onAttempt?.({
       httpStatus: status,
       responseHeadersMs: headersMs,
-      outcome: outcome === "TIMEOUT" ? "timeout"
-        : outcome === "NETWORK_ERROR" ? "network-error"
-        : outcome === "INVALID_RESPONSE" ? "invalid-response"
-        : outcome === "success" ? "success" : "http-error",
+      outcome:
+        outcome === "TIMEOUT"
+          ? "timeout"
+          : outcome === "NETWORK_ERROR"
+            ? "network-error"
+            : outcome === "INVALID_RESPONSE"
+              ? "invalid-response"
+              : outcome === "success"
+                ? "success"
+                : "http-error",
     });
     console.info("[yaadein:gemini]", {
       operation,
@@ -289,6 +308,13 @@ ${model}`;
     fetchImpl,
   );
   if (!result.ok) {
+    if (operation === "transcription" && [401, 403, 404].includes(result.status ?? 0)) {
+      return {
+        ok: false,
+        code: speechErrorCode(result.status),
+        message: "The speech model could not be accessed.",
+      };
+    }
     if (result.status === 404) {
       return operationError(
         operation,
@@ -326,6 +352,12 @@ ${model}`;
       model,
       outcome: "UNSUPPORTED_MODEL",
     });
+    if (operation === "transcription")
+      return {
+        ok: false,
+        code: "TRANSCRIPTION_MODEL_UNAVAILABLE",
+        message: "This model cannot transcribe audio.",
+      };
     return operationError(operation, `model "${model}" does not support this operation.`);
   }
   // Cache only the shared capability check. Validate modalities again on a fresh check
@@ -388,8 +420,10 @@ async function postGenerateContent(
       };
     }
     if (operation === "scene planning" && status === 429 && result.exhausted) {
-      return { ...operationError(operation, "Gemini planning quota is exhausted."),
-        planningFailure: "provider-quota" };
+      return {
+        ...operationError(operation, "Gemini planning quota is exhausted."),
+        planningFailure: "provider-quota",
+      };
     }
     const rejected = result.reason !== "TIMEOUT" && (status === 429 || status === 503);
     const transientText =
@@ -399,11 +433,16 @@ async function postGenerateContent(
     // Image retries are limited to explicit rate-limit/unavailable rejections.
     // A lost response or deadline may mean the provider already painted the image.
     // Retry only explicit temporary rejections for planning. A timeout or lost response can still have reached Gemini.
-    const canRetry = operation === "scene planning"
-      ? rejected && attempt === 1 && (status === 503 || (status === 429 && result.retryAfterMs > 0))
-      : operation === "transcription"
-        ? status === 503 && rejected && attempt < 3
-        : (rejected || transientText) && attempt < 3;
+    const canRetry =
+      operation === "scene planning"
+        ? rejected &&
+          attempt === 1 &&
+          (status === 503 || (status === 429 && result.retryAfterMs > 0))
+        : operation === "transcription"
+          ? status === 503 && rejected && attempt < 3
+          : image && status === 429
+            ? rejected && attempt === 1 && result.retryAfterMs > 0
+            : (rejected || transientText) && attempt < 3;
     if (canRetry && delay + 1000 < deadline - Date.now()) {
       await new Promise((resolve) => setTimeout(resolve, delay));
       continue;
@@ -431,7 +470,17 @@ async function postGenerateContent(
       return {
         ok: false,
         code: status === 429 ? "TRANSCRIPTION_RATE_LIMITED" : "TRANSCRIPTION_UNAVAILABLE",
-        message: status === 429 ? "The transcription service is at its limit." : "The transcription service is temporarily unavailable.",
+        message:
+          status === 429
+            ? "The transcription service is at its limit."
+            : "The transcription service is temporarily unavailable.",
+      };
+    }
+    if (operation === "transcription" && status && [400, 401, 403, 404].includes(status)) {
+      return {
+        ok: false,
+        code: speechErrorCode(status),
+        message: "The speech service rejected the request.",
       };
     }
     if (status === 404)
@@ -454,8 +503,13 @@ async function postGenerateContent(
       };
     }
     return {
-      ...operationError(operation, status ? `provider request failed (HTTP ${status}).` : "could not reach the provider."),
-      ...(operation === "transcription" && (!status || status >= 500) ? { providerOutcomeUncertain: true } : {}),
+      ...operationError(
+        operation,
+        status ? `provider request failed (HTTP ${status}).` : "could not reach the provider.",
+      ),
+      ...(operation === "transcription" && (!status || status >= 500)
+        ? { providerOutcomeUncertain: true }
+        : {}),
     };
   }
 }
@@ -497,32 +551,8 @@ type TranscriptionInput = {
   audioBase64: string;
   mimeType: string;
   durationSec: number;
-  languageHint: string;
+  languageHint?: string | undefined;
 };
-
-function transcriptionResult(text: string, languageHint: string): TranscribeResult {
-  const review = prepareTranscriptReview(text);
-  if (!review || text.trim() === "[NO SPEECH]") {
-    return {
-      ok: false,
-      code: "INVALID_RESPONSE",
-      message:
-        "No usable speech transcript was returned. Enter the transcript manually or try again.",
-    };
-  }
-  return {
-    ok: true,
-    data: {
-      detectedLanguage: languageHint === "Auto Detect" ? "Original speech" : languageHint,
-      verbatimTranscript: review.verbatimTranscript,
-      summary: review.summary,
-      englishTranslation: "",
-      facts: [],
-      clarifier: null,
-      segments: [],
-    },
-  };
-}
 
 function speechThinkingConfig(model: string) {
   if (/^gemini-3(?:\.[156])?-flash(?:-lite)?(?:$|-preview)/.test(model))
@@ -588,6 +618,7 @@ export async function runTranscribeMemory(
     };
   }
 
+  const hint = normalizeLanguage(input.languageHint ?? "");
   let failure: AiErrorResult = notConfiguredError();
   if (cfg.apiKey) {
     const result = await postGenerateContent(
@@ -599,7 +630,11 @@ export async function runTranscribeMemory(
             role: "user",
             parts: [
               {
-                text: "Transcribe the spoken words only, verbatim. Preserve every language switch in Kannada, Hindi, English, or other languages. Do not translate, summarize, invent words, or add commentary. Reply [NO SPEECH] if unintelligible.",
+                text:
+                  hint === "Original speech"
+                    ? speechInstruction
+                    : speechInstruction +
+                      ` Optional preference: ${hint}. Trust the audio over this hint.`,
               },
               { inlineData: { mimeType, data: input.audioBase64 } },
             ],
@@ -607,7 +642,9 @@ export async function runTranscribeMemory(
         ],
         generationConfig: {
           temperature: 0,
-          maxOutputTokens: 8192,
+          maxOutputTokens: input.durationSec > 180 ? 24576 : 8192,
+          responseMimeType: "application/json",
+          responseJsonSchema: speechResponseSchema,
           thinkingConfig: speechThinkingConfig(cfg.transcriptionModel),
         },
       },
@@ -618,11 +655,14 @@ export async function runTranscribeMemory(
       const text = readFirstTextPart(result.payload);
       const finishReason = result.payload.candidates?.[0]?.finishReason;
       if (text && (!finishReason || finishReason === "STOP")) {
-        const transcript = transcriptionResult(text, input.languageHint);
+        const transcript = parseSpeechResponse(text);
         if (transcript.ok) return transcript;
         failure = transcript;
       } else {
+        const partial =
+          finishReason === "MAX_TOKENS" && text ? parseSpeechResponse(text) : undefined;
         failure = {
+          ...(partial?.ok ? { partialTranscript: partial.data.verbatimTranscript } : {}),
           ok: false,
           code: "INVALID_RESPONSE",
           message:
@@ -646,7 +686,7 @@ export async function runTranscribeMemory(
     audioBase64: input.audioBase64,
     fetchImpl,
   });
-  return result.ok ? transcriptionResult(result.text, input.languageHint) : result;
+  return result.ok ? transcriptionResult(result.text, result.language) : result;
 }
 
 export async function runApplyCorrection(
@@ -757,69 +797,116 @@ export async function runGenerateStoryScenes(
   const started = Date.now();
   const debug = process.env["ILLUSTRATION_DEBUG"] === "true";
   let attempts = 0;
+  let planningModel = cfg.textModel;
   let last: AttemptTiming = { outcome: "not-sent", httpStatus: null, responseHeadersMs: null };
-  const diagnostics = (): { planningRequest?: PlanningRequestTiming } => debug ? {
-    planningRequest: {
-      model: /^gemini-[a-z0-9.-]{1,90}$/i.test(cfg.textModel) ? cfg.textModel : "(unrecognized model identifier)",
-      configuredTimeoutMs: cfg.textTimeoutMs,
-      durationMs: Date.now() - started,
-      attempts,
-      retried: attempts > 1,
-      ...last,
-    },
-  } : {};
+  const diagnostics = (): { planningRequest?: PlanningRequestTiming } =>
+    debug
+      ? {
+          planningRequest: {
+            model: /^gemini-[a-z0-9.-]{1,90}$/i.test(planningModel)
+              ? planningModel
+              : "(unrecognized model identifier)",
+            configuredTimeoutMs: cfg.textTimeoutMs,
+            durationMs: Date.now() - started,
+            attempts,
+            retried: attempts > 1,
+            ...last,
+          },
+        }
+      : {};
   if (!cfg.apiKey) return { ...notConfiguredError(), ...diagnostics() };
 
   const timingWindows = input.segments.map(({ startSec, endSec }) => ({ startSec, endSec }));
   const prompt = [
     STORYBOARD_DIRECTION,
+    `Aim for ${splitLocalStoryBeats(input.approvedTranscript, input.durationSec).length} pages based on the narrative beats. Preserve the ending and show consecutive views of each beat together before advancing.`,
     `Detected language: ${input.detectedLanguage}. Total audio duration: ${input.durationSec.toFixed(1)}s.`,
     `Timing windows: ${JSON.stringify(timingWindows)}`,
     `Approved transcript (the only source of story facts): ${JSON.stringify(input.approvedTranscript)}`,
+    "Final checks: preserve each distinct episode in order, one page per distinct action or sentence up to 12. For fewer than four beats reuse the exact same action from different camera angles. Never add implied props or actions. Every sourceQuote and objectQuotes string MUST be copied character for character from the approved transcript, without ellipses. Prefer empty objects and objectQuotes arrays over inferred objects. characterCount must equal visibleCharacterIds.length or be null for groups.",
   ].join("\n");
 
-  const result = await postGenerateContent(
-    cfg,
-    cfg.textModel,
-    {
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.3,
-        thinkingConfig: speechThinkingConfig(cfg.textModel),
-        responseMimeType: "application/json",
-        responseJsonSchema: storyboardResponseSchema,
+  const generate = (model: string, textTimeoutMs: number) =>
+    postGenerateContent(
+      { ...cfg, textTimeoutMs },
+      model,
+      {
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.1,
+          thinkingConfig: speechThinkingConfig(model),
+          responseMimeType: "application/json",
+          responseJsonSchema: storyboardResponseSchema,
+        },
       },
-    },
-    "scene planning",
-    fetchImpl,
-    debug ? (timing) => { attempts++; last = timing; } : undefined,
-  );
+      "scene planning",
+      fetchImpl,
+      (timing) => {
+        attempts++;
+        last = timing;
+      },
+    );
+  let result = await generate(planningModel, cfg.textTimeoutMs);
+  // ListModels can still advertise 2.5 Flash when generateContent rejects it.
+  const remaining = cfg.textTimeoutMs - (Date.now() - started);
+  if (
+    !result.ok &&
+    planningModel === "gemini-2.5-flash" &&
+    last.httpStatus === 404 &&
+    remaining > 1000
+  ) {
+    planningModel = "gemini-3.1-flash-lite";
+    result = await generate(planningModel, remaining);
+  }
 
-  if (!result.ok) return {
-    ...result,
-    ...diagnostics(),
-    planningFailure: result.planningFailure ??
-      (result.code === "UPSTREAM_TIMEOUT" ? "provider-timeout" :
-        result.code === "AI_NOT_CONFIGURED" ? "not-configured" : "provider-error"),
-  };
+  if (!result.ok)
+    return {
+      ...result,
+      ...diagnostics(),
+      planningFailure:
+        result.planningFailure ??
+        (result.code === "UPSTREAM_TIMEOUT"
+          ? "provider-timeout"
+          : result.code === "AI_NOT_CONFIGURED"
+            ? "not-configured"
+            : "provider-error"),
+    };
   const text = readFirstTextPart(result.payload);
   let body: unknown;
   try {
     body = JSON.parse(extractJsonString(text ?? ""));
   } catch {
-    return { ok: false, code: "INVALID_RESPONSE", planningFailure: "malformed-json", message: "AI returned empty or invalid scene JSON.", ...diagnostics() };
+    return {
+      ok: false,
+      code: "INVALID_RESPONSE",
+      planningFailure: "malformed-json",
+      message: "AI returned empty or invalid scene JSON.",
+      ...diagnostics(),
+    };
   }
   const parsed = providerScenePlanPayloadSchema.safeParse(body);
-  if (!parsed.success) return {
-    ok: false, code: "INVALID_RESPONSE", planningFailure: "payload-shape",
-    message: "AI scene plan did not return four valid scenes.", ...diagnostics(),
-  };
+  if (!parsed.success)
+    return {
+      ok: false,
+      code: "INVALID_RESPONSE",
+      planningFailure: "payload-shape",
+      message: "AI scene plan did not return a valid sequence of scenes.",
+      ...diagnostics(),
+    };
   const plan = checkStoryboard(parsed.data, input.approvedTranscript);
-  if (!plan) return {
-    ok: false, code: "INVALID_RESPONSE", planningFailure: "grounding",
-    message: "The visual plan could not be confirmed against the approved transcript.", ...diagnostics(),
+  if (!plan)
+    return {
+      ok: false,
+      code: "INVALID_RESPONSE",
+      planningFailure: "grounding",
+      message: "The visual plan could not be confirmed against the approved transcript.",
+      ...diagnostics(),
+    };
+  return {
+    ok: true,
+    ...diagnostics(),
+    data: { ...plan, scenes: normalizeSceneTimings(plan.scenes, input.durationSec) },
   };
-  return { ok: true, ...diagnostics(), data: { ...plan, scenes: normalizeSceneTimings(plan.scenes, input.durationSec) } };
 }
 
 interface SceneImageInput {
@@ -829,6 +916,7 @@ interface SceneImageInput {
   scenePrompt: string;
   sceneCaption?: string | undefined;
   sceneIndex: number;
+  sceneCount?: number;
   visualSpec?: SceneVisualSpec | undefined;
   imageCorrection?: string | undefined;
   groundedVisuals?: boolean | undefined;
@@ -976,13 +1064,18 @@ async function renderSceneImage(
 ): Promise<SceneImageResult> {
   const prompt = buildWatercolorPrompt(input);
   if (cfg.imageProvider === "cloudflare" && /[\u0900-\u097f\u0c80-\u0cff]/u.test(prompt)) {
-    return { ok: false, code: "INVALID_INPUT", message: "An English visual description is needed for this scene. You can still play the story." };
+    return {
+      ok: false,
+      code: "INVALID_INPUT",
+      message:
+        "An English visual description is needed for this scene. You can still play the story.",
+    };
   }
   if (process.env["NODE_ENV"] === "development") {
     console.debug("[yaadein:scene-prompt]", {
       provider: cfg.imageProvider,
       page: input.sceneIndex + 1,
-      ...describeWatercolorPrompt(input),
+      source: describeWatercolorPrompt(input).source,
       promptLength: prompt.length,
     });
   }
@@ -1136,6 +1229,24 @@ async function renderSceneImage(
   );
 
   if (!result.ok) {
+    if (
+      (result.code === "IMAGE_QUOTA_EXHAUSTED" || result.code === "IMAGE_BUSY") &&
+      hasCloudflareCredentials(cfg) &&
+      !/[\u0900-\u097f\u0c80-\u0cff]/u.test(prompt)
+    ) {
+      return runCloudflareImage(
+        {
+          accountId: cfg.cloudflareAccountId,
+          apiToken: cfg.cloudflareApiToken,
+          timeoutMs: Math.min(cfg.imageTimeoutMs, 60_000),
+          steps: cfg.cloudflareImageSteps,
+          job: input.storyId,
+          page: input.sceneIndex + 1,
+        },
+        prompt,
+        fetchImpl,
+      );
+    }
     return result;
   }
 

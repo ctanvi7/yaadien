@@ -20,11 +20,15 @@ export function canStartTranscription(
   draft: PersistedDraftRecord,
   recordedAt: string,
   retry: boolean,
+  resumeInterrupted = false,
 ) {
   return (
     draft.recordedAt === recordedAt &&
     !draft.verbatimTranscript &&
-    (!draft.transcriptionState || (retry && draft.transcriptionState === "settled"))
+    (!draft.transcriptionState ||
+      (retry &&
+        (draft.transcriptionState === "settled" ||
+          (resumeInterrupted && draft.transcriptionState === "started"))))
   );
 }
 

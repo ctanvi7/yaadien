@@ -1,3 +1,4 @@
+import { MIN_STORY_SCENES, MAX_STORY_SCENES } from "./story-limits";
 import type { IllustrationDiagnostics } from "./illustration-diagnostics";
 import { z } from "zod";
 
@@ -6,6 +7,9 @@ export type AiErrorCode =
   | "PAYLOAD_TOO_LARGE"
   | "INVALID_AUDIO"
   | "INVALID_INPUT"
+  | "TRANSCRIPTION_ACCESS_DENIED"
+  | "TRANSCRIPTION_MODEL_UNAVAILABLE"
+  | "TRANSCRIPTION_REJECTED"
   | "TRANSCRIPTION_UNAVAILABLE"
   | "TRANSCRIPTION_RATE_LIMITED"
   | "UPSTREAM_TIMEOUT"
@@ -45,6 +49,7 @@ export type PlanningDiagnostic = (
 ) & { request?: PlanningRequestTiming };
 
 export interface AiErrorResult {
+  partialTranscript?: string;
   ok: false;
   code: AiErrorCode;
   message: string;
@@ -74,12 +79,12 @@ export const transcriptSegmentSchema = z.object({
 export type TranscriptSegment = z.infer<typeof transcriptSegmentSchema>;
 
 export const transcriptionPayloadSchema = z.object({
-  detectedLanguage: z.string().min(1).max(60),
-  verbatimTranscript: z.string().min(1).max(20000),
-  englishTranslation: z.string().min(1).max(20000),
-  summary: z.string().min(1).max(2000),
-  facts: z.array(z.string().min(1).max(300)).max(12),
-  clarifier: z.string().min(1).max(400).nullable(),
+  detectedLanguage: z.string().min(1).max(60).default("Original speech"),
+  verbatimTranscript: z.string().trim().min(1).max(20000),
+  englishTranslation: z.string().max(20000).default(""),
+  summary: z.string().max(2000).default(""),
+  facts: z.array(z.string().min(1).max(300)).max(12).default([]),
+  clarifier: z.string().min(1).max(400).nullable().default(null),
   segments: z.array(transcriptSegmentSchema).max(40).default([]),
 });
 
@@ -175,7 +180,7 @@ export const scenePlanPayloadSchema = z.object({
     )
     .max(12)
     .optional(),
-  scenes: z.array(generatedSceneSchema).length(4),
+  scenes: z.array(generatedSceneSchema).min(MIN_STORY_SCENES).max(MAX_STORY_SCENES),
 });
 
 // Provider output can omit the duplicate prompt. The existing renderer uses
@@ -190,7 +195,8 @@ export const providerScenePlanPayloadSchema = scenePlanPayloadSchema.extend({
           imagePrompt: scene.imagePrompt ?? scene.visualSpec?.action ?? "",
         })),
     )
-    .length(4),
+    .min(MIN_STORY_SCENES)
+    .max(MAX_STORY_SCENES),
 });
 
 export type ScenePlanPayload = z.infer<typeof scenePlanPayloadSchema>;
@@ -210,7 +216,8 @@ export function normalizeSceneTimings(
   scenes: GeneratedScene[],
   totalDurationSec: number,
 ): GeneratedScene[] {
-  const safeTotal = Math.max(4, Number.isFinite(totalDurationSec) ? totalDurationSec : 16);
+  const safeTotal =
+    Number.isFinite(totalDurationSec) && totalDurationSec > 0 ? totalDurationSec : 16;
   const count = scenes.length;
   if (count === 0) return [];
 
@@ -220,22 +227,19 @@ export function normalizeSceneTimings(
       Number.isFinite(s.endSec) &&
       s.startSec >= 0 &&
       s.endSec > s.startSec &&
+      s.startSec < safeTotal &&
       s.endSec <= safeTotal + 1 &&
-      (idx === 0 || s.startSec >= (scenes[idx - 1]?.startSec ?? 0)),
+      (idx === 0 || s.startSec > (scenes[idx - 1]?.startSec ?? 0)),
   );
 
   if (validAnchors) {
     return scenes.map((scene, idx) => {
-      const startSec = idx === 0 ? 0 : Math.min(scene.startSec, safeTotal - 0.5);
-      const nextStart = scenes[idx + 1]?.startSec;
-      const endSec =
-        idx === count - 1
-          ? safeTotal
-          : Math.max(startSec + 0.5, Math.min(nextStart ?? scene.endSec, safeTotal));
+      const startSec = idx === 0 ? 0 : scene.startSec;
+      const endSec = scenes[idx + 1]?.startSec ?? safeTotal;
       return {
         ...scene,
-        startSec: Number(startSec.toFixed(2)),
-        endSec: Number(endSec.toFixed(2)),
+        startSec,
+        endSec,
       };
     });
   }

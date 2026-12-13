@@ -79,27 +79,53 @@ function StoryPlayback({ story }: { story: StoryItem }) {
   const [showOriginalScript, setShowOriginalScript] = useState(personal);
   const [fullCaptions, setFullCaptions] = useState(false);
 
+  // Chrome can round a fractional seek down to the nearest microsecond.
+  const seekToleranceSec = 0.000001;
   const currentSceneIndex = Math.max(
     0,
     story.scenes.reduce(
-      (active, scene, index) => (currentSec >= scene.startSec ? index : active),
+      (active, scene, index) => (currentSec + seekToleranceSec >= scene.startSec ? index : active),
       0,
     ),
   );
   const activeScene = story.scenes[currentSceneIndex] ?? story.scenes[0]!;
   const captionText = showOriginalScript ? activeScene.originalCaption : activeScene.caption;
   const narration = useMemo(
-    () => createNarrationCaption(captionText, activeScene.startSec, activeScene.endSec,
-      story.captionSegments ?? [], showOriginalScript),
-    [captionText, activeScene.startSec, activeScene.endSec, story.captionSegments, showOriginalScript],
+    () =>
+      createNarrationCaption(
+        captionText,
+        activeScene.startSec,
+        activeScene.endSec,
+        story.captionSegments ?? [],
+        showOriginalScript,
+      ),
+    [
+      captionText,
+      activeScene.startSec,
+      activeScene.endSec,
+      story.captionSegments,
+      showOriginalScript,
+    ],
   );
-  const revealed = revealNarrationCaption(narration, currentSec >= duration ? activeScene.endSec : currentSec);
-
+  const revealed = revealNarrationCaption(
+    narration,
+    currentSec >= duration ? activeScene.endSec : currentSec,
+  );
+  const revealedBefore = revealed.before;
+  const revealedCurrent = revealed.current;
 
   useEffect(() => {
     const caption = captionRef.current;
     if (caption) caption.scrollTop = personal && !fullCaptions ? caption.scrollHeight : 0;
-  }, [personal, fullCaptions, revealed.before, revealed.current, activeScene.id, captionText, largeFont]);
+  }, [
+    personal,
+    fullCaptions,
+    revealedBefore,
+    revealedCurrent,
+    activeScene.id,
+    captionText,
+    largeFont,
+  ]);
 
   useEffect(() => {
     if (personal || !isPlaying) return;
@@ -163,7 +189,7 @@ function StoryPlayback({ story }: { story: StoryItem }) {
       audio.pause();
       return;
     }
-    if (audio.ended) seek(0);
+    if (audio.ended || currentSec >= duration) seek(0);
     try {
       await audio.play();
       setPlaybackError("");
@@ -173,7 +199,10 @@ function StoryPlayback({ story }: { story: StoryItem }) {
   };
 
   const skipBy = (delta: number) => seek((audioRef.current?.currentTime ?? currentSec) + delta);
-  const jumpToScene = (index: number) => seek(story.scenes[index]?.startSec ?? 0);
+  const jumpToScene = (index: number) => {
+    const scene = story.scenes[index];
+    if (scene) seek(scene.startSec);
+  };
   const progressPercent = Math.min(100, (currentSec / Math.max(0.01, duration)) * 100);
 
   return (
@@ -222,14 +251,20 @@ function StoryPlayback({ story }: { story: StoryItem }) {
           ) : (
             <motion.div key={activeScene.id} className="paper-surface relative h-full">
               <img
-                src={personal ? PERSONAL_PLACEHOLDER : activeScene.placeholderImage ?? PERSONAL_PLACEHOLDER}
+                src={
+                  personal
+                    ? PERSONAL_PLACEHOLDER
+                    : (activeScene.placeholderImage ?? PERSONAL_PLACEHOLDER)
+                }
                 alt=""
                 className="h-full w-full object-cover"
               />
               <span className="absolute inset-x-4 top-20 mx-auto w-fit rounded-full bg-parchment px-3 py-1 text-center text-xs font-medium text-forest">
                 {activeScene.imageStatus === "generating" && isIllustratingStory(story.id)
                   ? "Painting this page…"
-                  : activeScene.imageStatus === "failed" || activeScene.imageStatus === "generating" || Boolean(activeScene.image)
+                  : activeScene.imageStatus === "failed" ||
+                      activeScene.imageStatus === "generating" ||
+                      Boolean(activeScene.image)
                     ? "This illustration isn’t ready yet."
                     : "Unillustrated page"}
               </span>
@@ -301,14 +336,43 @@ function StoryPlayback({ story }: { story: StoryItem }) {
                   )}
                   {revealed.after}
                 </>
-              ) : captionText}
+              ) : (
+                captionText
+              )}
             </p>
             <div className="mt-1 flex flex-wrap items-center justify-center gap-x-2 text-xs text-parchment/90">
-              <span>Page {currentSceneIndex + 1} of {story.scenes.length}</span>
+              <span className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Previous page"
+                  className="p-2 disabled:opacity-30"
+                  disabled={currentSceneIndex === 0}
+                  onClick={() => jumpToScene(currentSceneIndex - 1)}
+                >
+                  &lsaquo;
+                </button>
+                <span>
+                  Page {currentSceneIndex + 1} of {story.scenes.length}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Next page"
+                  className="p-2 disabled:opacity-30"
+                  disabled={currentSceneIndex === story.scenes.length - 1}
+                  onClick={() => jumpToScene(currentSceneIndex + 1)}
+                >
+                  &rsaquo;
+                </button>
+              </span>
               {activeScene.caption !== activeScene.originalCaption && (
-                <button type="button" onClick={() => setShowOriginalScript((value) => !value)}
-                  className="min-h-9 rounded px-2 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
-                  {showOriginalScript ? "Show English captions" : `Show ${originalCaptionLanguage(activeScene.originalCaption, story.language)} captions`}
+                <button
+                  type="button"
+                  onClick={() => setShowOriginalScript((value) => !value)}
+                  className="min-h-9 rounded px-2 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+                >
+                  {showOriginalScript
+                    ? "Show English captions"
+                    : `Show ${originalCaptionLanguage(activeScene.originalCaption, story.language)} captions`}
                 </button>
               )}
             </div>
@@ -396,13 +460,15 @@ function StoryPlayback({ story }: { story: StoryItem }) {
             onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
           >
             <summary className="cursor-pointer font-medium">Advanced illustration options</summary>
-            {story.scenes.some((scene) => scene.imagePrompt || scene.imageStatus === "failed") && <Link
-              to="/processing"
-              search={{ story: story.id }}
-              className="mb-3 text-center text-xs font-medium text-forest underline"
-            >
-              Edit or retry illustrations
-            </Link>}
+            {story.scenes.some((scene) => scene.imagePrompt || scene.imageStatus === "failed") && (
+              <Link
+                to="/processing"
+                search={{ story: story.id }}
+                className="mb-3 text-center text-xs font-medium text-forest underline"
+              >
+                Edit or retry illustrations
+              </Link>
+            )}
             {advancedOpen && <IllustrationDiagnosticsPanel storyId={story.id} />}
           </details>
         )}
@@ -426,9 +492,11 @@ function StoryPlayback({ story }: { story: StoryItem }) {
           {personal && (
             <label className="flex flex-col text-xs text-forest">
               Caption mode
-              <select value={fullCaptions ? "full" : "follow"}
+              <select
+                value={fullCaptions ? "full" : "follow"}
                 onChange={(event) => setFullCaptions(event.target.value === "full")}
-                className="min-h-11 rounded-md border border-border bg-parchment px-2 py-1">
+                className="min-h-11 rounded-md border border-border bg-parchment px-2 py-1"
+              >
                 <option value="follow">Follow narration</option>
                 <option value="full">Full captions</option>
               </select>
@@ -446,20 +514,20 @@ function StoryPlayback({ story }: { story: StoryItem }) {
           )}
 
           {!personal && story.id === "paper-boats" && (
-          <button
-            type="button"
-            onClick={() => setAmbientRainOn((v) => !v)}
-            aria-pressed={ambientRainOn}
-            aria-label="Toggle ambient monsoon rain sound"
-            className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors ${
-              ambientRainOn
-                ? "border-monsoon bg-monsoon text-primary-foreground"
-                : "border-border bg-parchment text-ink"
-            }`}
-          >
-            {ambientRainOn ? <CloudRain className="h-4 w-4" /> : <Music className="h-4 w-4" />}
-            <span>{ambientRainOn ? "Rain On" : "Monsoon"}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setAmbientRainOn((v) => !v)}
+              aria-pressed={ambientRainOn}
+              aria-label="Toggle ambient monsoon rain sound"
+              className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3.5 text-xs font-medium transition-colors ${
+                ambientRainOn
+                  ? "border-monsoon bg-monsoon text-primary-foreground"
+                  : "border-border bg-parchment text-ink"
+              }`}
+            >
+              {ambientRainOn ? <CloudRain className="h-4 w-4" /> : <Music className="h-4 w-4" />}
+              <span>{ambientRainOn ? "Rain On" : "Monsoon"}</span>
+            </button>
           )}
         </div>
       </section>

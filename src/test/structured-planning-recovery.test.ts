@@ -25,7 +25,11 @@ describe("structured planning recovery", () => {
       { save: async () => {}, open: async () => {} },
     );
     expect(story.audioBlob).toBe(audioBlob);
-    expect(story.characterBible).toContainEqual({ id: "rapunzel", description: "Rapunzel", hair: "long golden hair" });
+    expect(story.characterBible).toContainEqual({
+      id: "rapunzel",
+      description: "Rapunzel",
+      hair: "long golden hair",
+    });
     expect(story.artBible?.paperTexture).toBe("warm cold-pressed grain");
     expect(story.scenes[0]?.visualSpec?.visibleCharacterIds).toEqual(["rapunzel"]);
     expect(story.scenes.map((page) => page.originalCaption)).toEqual(rapunzel);
@@ -178,6 +182,18 @@ const planningInput = {
 const planningConfig = readGeminiConfig({
   GEMINI_API_KEY: "private-test-key",
   GEMINI_TEXT_TIMEOUT_MS: "3500",
+});
+
+it("uses the compatible planner only after a 2.5 Flash 404 and stops if unavailable", async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementation(async () => Response.json({}, { status: 404 }));
+  const result = await runGenerateStoryScenes(planningInput, planningConfig, fetcher);
+  expect(fetcher.mock.calls.map(([url]) => String(url).split("/models/")[1])).toEqual([
+    "gemini-2.5-flash:generateContent",
+    "gemini-3.1-flash-lite:generateContent",
+  ]);
+  expect(result).toMatchObject({ ok: false, planningFailure: "provider-error" });
 });
 
 it("classifies the actual provider abort without resending the request or exposing story data", async () => {

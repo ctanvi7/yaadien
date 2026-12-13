@@ -1,3 +1,27 @@
+export const AUTO_LANGUAGE = "Auto Detect";
+const languageNames = new Map([
+  ["en", "English"],
+  ["english", "English"],
+  ["hi", "Hindi"],
+  ["hindi", "Hindi"],
+  ["kn", "Kannada"],
+  ["kannada", "Kannada"],
+  ["ta", "Tamil"],
+  ["tamil", "Tamil"],
+  ["te", "Telugu"],
+  ["telugu", "Telugu"],
+]);
+
+export function normalizeLanguage(value: string) {
+  const label = value
+    .trim()
+    .toLowerCase()
+    .replace(/[-_][a-z]{2}$/i, "");
+  if (/^(mixed( languages)?|multilingual|code[- ]?switching)$/.test(label))
+    return "Mixed languages";
+  return languageNames.get(label) ?? "Original speech";
+}
+
 // Script is useful evidence when a provider label or recording hint disagrees
 // with the actual transcript. Latin script alone cannot identify a language.
 export function storyLanguage(text: string, detected: string) {
@@ -10,15 +34,13 @@ export function storyLanguage(text: string, detected: string) {
   const matches = scripts.filter(([, pattern]) => pattern.test(text));
   if (
     matches.length > 1 ||
-    /mixed|code.?switch/i.test(detected) ||
+    normalizeLanguage(detected) === "Mixed languages" ||
     (matches.length && (text.match(/\b[A-Za-z]{2,}\b/g)?.length ?? 0) >= 3)
   ) {
     return "Mixed languages";
   }
   if (matches.length) return matches[0]![0];
-  return /^(English|Hindi|Kannada|Tamil|Telugu)$/i.test(detected.trim()) && text.trim()
-    ? detected.trim()
-    : "Original speech";
+  return text.trim() ? normalizeLanguage(detected) : "Original speech";
 }
 
 export function fallbackStoryTitle(text: string, language: string) {

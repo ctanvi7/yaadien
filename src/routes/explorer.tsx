@@ -3,6 +3,7 @@ import { Play, Sprout } from "lucide-react";
 import { useState } from "react";
 import { BottomNav, StorybookShell } from "@/components/StorybookChrome";
 import { FAMILY_COLLECTIONS, type FamilyCollection } from "@/lib/story-data";
+import { belongsToCollection } from "@/lib/story-discovery";
 import { useStorybook } from "@/lib/storybook-store";
 
 export const Route = createFileRoute("/explorer")({
@@ -30,7 +31,7 @@ function LittleExplorerScreen() {
   const [selectedCollection, setSelectedCollection] = useState<FamilyCollection | null>(null);
 
   const collectionStories = selectedCollection
-    ? stories.filter((s) => selectedCollection.storyIds.includes(s.id))
+    ? stories.filter((s) => belongsToCollection(s, selectedCollection))
     : [];
 
   return (
@@ -67,7 +68,7 @@ function LittleExplorerScreen() {
           )}
         </div>
 
-        {/* 2x2 Curated Collection Grid */}
+        {/* Curated Collection Grid */}
         <div className="mt-3 grid grid-cols-2 gap-3">
           {FAMILY_COLLECTIONS.map((col) => {
             const isSelected = selectedCollection?.id === col.id;

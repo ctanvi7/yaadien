@@ -50,8 +50,8 @@ export interface ConstellationNode {
   storyteller: string;
   year: string;
   image: string;
-  x: number; // percentage 0-100
-  y: number; // percentage 0-100
+  x: number; // percentage of the unzoomed viewport
+  y: number; // percentage of the unzoomed viewport
   snippet: string;
 }
 
@@ -97,7 +97,8 @@ export const INITIAL_STORIES: StoryItem[] = [
         id: "pb-2",
         image: "/illustrations/scene-verandah.png",
         caption: "My brother and I sat on the cool red verandah folding old newspapers.",
-        originalCaption: "ನನ್ನ ತಮ್ಮ ಮತ್ತು ನಾನು ಜಗುಲಿಯಲ್ಲಿ ಕುಳಿತು ಹಳೆಯ ಪತ್ರಿಕೆಗಳಿಂದ ದೋಣಿ ಮಡಚುತ್ತಿದ್ದೆವು.",
+        originalCaption:
+          "ನನ್ನ ತಮ್ಮ ಮತ್ತು ನಾನು ಜಗುಲಿಯಲ್ಲಿ ಕುಳಿತು ಹಳೆಯ ಪತ್ರಿಕೆಗಳಿಂದ ದೋಣಿ ಮಡಚುತ್ತಿದ್ದೆವು.",
         startSec: 21,
         endSec: 42,
       },
@@ -138,7 +139,8 @@ export const INITIAL_STORIES: StoryItem[] = [
         id: "dm-1",
         image: "/illustrations/deepavali-diyas.png",
         caption: "Every Deepavali eve, we lined fifty earthen diyas along the courtyard wall.",
-        originalCaption: "ಪ್ರತಿ ದೀಪಾವಳಿಯಂದು ಅಂಗಳದ ಗೋಡೆಯ ಮೇಲೆ ಐವತ್ತು ಮಣ್ಣಿನ ದೀಪಗಳನ್ನು ಹಚ್ಚುತ್ತಿದ್ದೆವು.",
+        originalCaption:
+          "ಪ್ರತಿ ದೀಪಾವಳಿಯಂದು ಅಂಗಳದ ಗೋಡೆಯ ಮೇಲೆ ಐವತ್ತು ಮಣ್ಣಿನ ದೀಪಗಳನ್ನು ಹಚ್ಚುತ್ತಿದ್ದೆವು.",
         startSec: 0,
         endSec: 24,
       },
@@ -155,7 +157,8 @@ export const INITIAL_STORIES: StoryItem[] = [
         id: "dm-3",
         image: "/illustrations/welcome-hero.png",
         caption: "Grandfather told us every tiny flame carried a blessing for the year ahead.",
-        originalCaption: "ಪ್ರತಿ ದೀಪದ ಜ್ಯೋತಿಯೂ ಹೊಸ ವರ್ಷಕ್ಕೆ ಆಶೀರ್ವಾದ ತರುತ್ತದೆ ಎಂದು ತಾತ ಹೇಳುತ್ತಿದ್ದರು.",
+        originalCaption:
+          "ಪ್ರತಿ ದೀಪದ ಜ್ಯೋತಿಯೂ ಹೊಸ ವರ್ಷಕ್ಕೆ ಆಶೀರ್ವಾದ ತರುತ್ತದೆ ಎಂದು ತಾತ ಹೇಳುತ್ತಿದ್ದರು.",
         startSec: 48,
         endSec: 72,
       },
@@ -182,7 +185,8 @@ export const INITIAL_STORIES: StoryItem[] = [
         image: "/illustrations/steam-train.png",
         caption:
           "The steam engine whistled twice as we rolled past emerald valleys and stone bridges.",
-        originalCaption: "हरी वादियों और पत्थरों के पुल से गुजरते हुए भाप के इंजन ने दो बार सीटी बजाई।",
+        originalCaption:
+          "हरी वादियों और पत्थरों के पुल से गुजरते हुए भाप के इंजन ने दो बार सीटी बजाई।",
         startSec: 0,
         endSec: 26,
       },
@@ -314,6 +318,20 @@ export const FAMILY_COLLECTIONS: FamilyCollection[] = [
     subtitle: "Train rides & playful mischief",
     image: "/illustrations/banyan-tree.png",
     storyIds: ["grandpas-train-ride"],
+  },
+  {
+    id: "family-traditions",
+    title: "Family Traditions",
+    subtitle: "Customs and lessons passed down",
+    image: "/illustrations/welcome-hero.png",
+    storyIds: [],
+  },
+  {
+    id: "family-memories",
+    title: "Family Memories",
+    subtitle: "Every recording on this device",
+    image: "/illustrations/storybook-cottage.png",
+    storyIds: [],
   },
 ];
 
