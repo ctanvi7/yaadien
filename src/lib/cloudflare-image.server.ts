@@ -63,7 +63,10 @@ export async function runCloudflareImage(
     }
     if (controller.signal.aborted) throw new Error("Image request timed out");
     if (response.status === 429) {
-      outcome = providerCodes.includes(3036) ? "daily-quota" : "rate-limited";
+      outcome =
+        providerCodes.includes(3036) || providerCodes.includes(4006)
+          ? "daily-quota"
+          : "rate-limited";
       if (outcome === "daily-quota") {
         return {
           ok: false,
