@@ -1230,7 +1230,11 @@ async function renderSceneImage(
 
   if (!result.ok) {
     if (
-      (result.code === "IMAGE_QUOTA_EXHAUSTED" || result.code === "IMAGE_BUSY") &&
+      (result.code === "IMAGE_QUOTA_EXHAUSTED" ||
+        result.code === "IMAGE_RATE_LIMITED" ||
+        result.code === "IMAGE_BUSY" ||
+        result.code === "UPSTREAM_TIMEOUT" ||
+        result.code === "IMAGE_GENERATION_FAILED") &&
       hasCloudflareCredentials(cfg) &&
       !/[\u0900-\u097f\u0c80-\u0cff]/u.test(prompt)
     ) {
