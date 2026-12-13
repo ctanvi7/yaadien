@@ -13,6 +13,7 @@ const scene = {
   storyTitle: "Tea with Ajji",
   visualGuide: "Ajji has silver hair, wears an indigo sari, and lives in a tiled village house.",
   scenePrompt: "Ajji pours tea in the courtyard.",
+  sceneCount: 4,
   sceneIndex: 0,
 };
 const image = "/9j/AQIDBAUGBwgJ";

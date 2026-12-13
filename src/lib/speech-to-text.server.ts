@@ -1,3 +1,4 @@
+import { speechErrorCode } from "./speech-response";
 import type { AiErrorResult } from "./gemini-types";
 
 export async function transcribeWithCompatibleProvider(input: {
@@ -8,7 +9,7 @@ export async function transcribeWithCompatibleProvider(input: {
   mimeType: string;
   audioBase64: string;
   fetchImpl: typeof fetch;
-}): Promise<{ ok: true; text: string } | AiErrorResult> {
+}): Promise<{ ok: true; text: string; language: string } | AiErrorResult> {
   const start = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), input.timeoutMs);
@@ -43,10 +44,14 @@ export async function transcribeWithCompatibleProvider(input: {
     });
     status = response.status;
     if (response.ok) {
-      const payload = (await response.json()) as { text?: unknown };
+      const payload = (await response.json()) as { text?: unknown; language?: unknown };
       if (typeof payload.text === "string" && payload.text.trim()) {
         outcome = "SUCCESS";
-        return { ok: true, text: payload.text };
+        return {
+          ok: true,
+          text: payload.text,
+          language: typeof payload.language === "string" ? payload.language : "",
+        };
       }
     }
   } catch {
@@ -62,10 +67,7 @@ export async function transcribeWithCompatibleProvider(input: {
   }
   return {
     ok: false,
-    code: outcome === "TIMEOUT" ? "UPSTREAM_TIMEOUT"
-      : status === 429 ? "TRANSCRIPTION_RATE_LIMITED"
-      : status === 503 ? "TRANSCRIPTION_UNAVAILABLE"
-      : "UPSTREAM_ERROR",
+    code: outcome === "TIMEOUT" ? "UPSTREAM_TIMEOUT" : speechErrorCode(status),
     message: `The configured speech service could not transcribe this recording${status && status >= 400 ? ` (HTTP ${status})` : ""}. Your recording is saved. Enter the transcript manually or try again.`,
   };
 }

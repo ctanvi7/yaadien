@@ -4,7 +4,7 @@ import {
   redactIllustrationDiagnostics,
 } from "@/lib/illustration-diagnostics";
 
-it("copies four page slots and strips known credentials or audio if echoed in a reason", () => {
+it("copies all reported page slots and strips known credentials or audio if echoed in a reason", () => {
   const report = redactIllustrationDiagnostics(
     {
       sceneIndex: 2,
@@ -30,7 +30,7 @@ it("copies four page slots and strips known credentials or audio if echoed in a 
     ["private-token"],
   );
   const text = formatIllustrationDiagnostics([report]);
-  expect(JSON.parse(text).scenes).toHaveLength(4);
+  expect(JSON.parse(text).scenes).toHaveLength(3);
   expect(JSON.parse(text).scenes[2].steps).toBe(4);
   expect(text).not.toMatch(/abc123|private-token|AAAA/);
 });

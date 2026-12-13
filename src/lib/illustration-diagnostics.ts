@@ -111,7 +111,7 @@ export function formatIllustrationDiagnostics(
     "provider-quota": "The provider reported exhausted planning quota.",
     "request-rejected": "Gemini rejected the request (HTTP 400). Check model and schema support.",
     "malformed-json": "The model returned empty or invalid JSON.",
-    "payload-shape": "The JSON did not match the four-scene payload schema.",
+    "payload-shape": "The JSON did not match the scene plan payload schema.",
     grounding: "One or more scene specifications failed transcript or English visual checks.",
   };
   return JSON.stringify(
@@ -120,17 +120,23 @@ export function formatIllustrationDiagnostics(
         planning?.outcome === "fallback"
           ? { ...planning, explanation: explanations[planning.category] }
           : (planning ?? { outcome: "No planning request captured in this tab" }),
-      scenes: Array.from({ length: 4 }, (_, sceneIndex) => {
-        const saved = savedScenes[sceneIndex];
-        return {
-          ...(reports.find((report) => report.sceneIndex === sceneIndex) ?? {
-            sceneIndex,
-            outcome: "No request captured in this tab",
-          }),
-          ...(saved ? { savedStatus: saved.imageStatus } : {}),
-          ...(saved?.imageAttempt ? { automaticAttempt: saved.imageAttempt } : {}),
-        };
-      }),
+      scenes: Array.from(
+        {
+          length:
+            savedScenes.length || Math.max(0, ...reports.map((report) => report.sceneIndex + 1)),
+        },
+        (_, sceneIndex) => {
+          const saved = savedScenes[sceneIndex];
+          return {
+            ...(reports.find((report) => report.sceneIndex === sceneIndex) ?? {
+              sceneIndex,
+              outcome: "No request captured in this tab",
+            }),
+            ...(saved ? { savedStatus: saved.imageStatus } : {}),
+            ...(saved?.imageAttempt ? { automaticAttempt: saved.imageAttempt } : {}),
+          };
+        },
+      ),
     },
     null,
     2,

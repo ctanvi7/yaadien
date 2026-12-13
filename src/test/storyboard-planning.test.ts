@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { scenePlanPayloadSchema } from "@/lib/gemini-types";
+import { providerScenePlanPayloadSchema, scenePlanPayloadSchema } from "@/lib/gemini-types";
 import { checkStoryboard, STORYBOARD_DIRECTION } from "@/lib/storyboard-planning";
 import { buildWatercolorPrompt } from "@/lib/watercolor-prompt";
 
@@ -40,6 +40,16 @@ function makePlan() {
   });
 }
 
+it("groups alternating perspectives by unambiguous transcript evidence", () => {
+  const plan = makePlan();
+  for (const i of [0, 2]) plan.scenes[i]!.visualSpec!.sourceQuote = "paper boats";
+  expect(checkStoryboard(plan, transcript)?.scenes.map((s) => s.id)).toEqual([
+    "scene-1",
+    "scene-3",
+    "scene-0",
+    "scene-2",
+  ]);
+});
 it("scopes the stable guide to visible characters and retains a grounded mixed-language monsoon scene", () => {
   const result = checkStoryboard(makePlan(), transcript);
   expect(result).not.toBeNull();
@@ -172,3 +182,13 @@ it("keeps headwear exclusions scene-specific and preserves supported clothing", 
   expect(prompt).toContain("Shot type: Wide establishing shot");
   expect(prompt).not.toContain("No headscarf");
 });
+
+it.each([1, 2, 3, 4, 5, 8, 12, 13])(
+  "checks provider and internal bounds for %i scenes",
+  (count) => {
+    const plan = makePlan();
+    plan.scenes = Array.from({ length: count }, (_, i) => ({ ...plan.scenes[0]!, id: String(i) }));
+    for (const schema of [scenePlanPayloadSchema, providerScenePlanPayloadSchema])
+      expect(schema.safeParse(plan).success).toBe(count >= 4 && count <= 12);
+  },
+);

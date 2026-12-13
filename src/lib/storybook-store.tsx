@@ -41,9 +41,11 @@ import {
   withStoryPreparation,
   PERSONAL_PLACEHOLDER,
 } from "./storybook-pipeline";
+import { AUTO_LANGUAGE } from "./story-language";
 import { INITIAL_STORIES, type StoryItem, type StoryScene } from "./story-data";
 
 export interface RecordedDraft {
+  languageHint?: string;
   transcriptionState?: PersistedDraftRecord["transcriptionState"];
   audioBlob: Blob;
   mimeType: string;
@@ -76,7 +78,7 @@ export interface StorybookSettings {
 const DEFAULT_SETTINGS: StorybookSettings = {
   originalLanguage: "Kannada",
   translationLanguage: "English",
-  selectedInputLanguage: "Auto Detect",
+  selectedInputLanguage: AUTO_LANGUAGE,
   familyHelperMode: false,
   screenOffAudio: true,
   gentleAnimations: true,
@@ -152,7 +154,7 @@ function hydratePersonalStory(
     coverImage: firstReadyImage,
     summary: record.summary,
     tags: record.tags,
-    collectionId: "grandmas-childhood",
+    collectionId: "family-memories",
     isFavorite: record.isFavorite,
     isShared: record.isShared,
     isSample: false,
@@ -428,6 +430,7 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
                 ...(saved.artBible ? { artBible: saved.artBible } : {}),
                 ...(saved.characterBible ? { characterBible: saved.characterBible } : {}),
                 sceneIndex,
+                sceneCount: saved.scenes.length,
               },
             });
             recordIllustrationDiagnostics(id, result.diagnostics);
@@ -501,12 +504,10 @@ export function StorybookProvider({ children }: { children: ReactNode }) {
                   ...item,
                   title: saved.title,
                   visualGuide: saved.visualGuide,
-                  scenes: item.scenes.map((scene) => ({
+                  tags: saved.tags,
+                  scenes: saved.scenes.map((scene) => ({
                     ...scene,
-                    imagePrompt:
-                      saved.scenes.find((entry) => entry.id === scene.id)?.imagePrompt ??
-                      scene.imagePrompt ??
-                      "",
+                    image: item.scenes.find((old) => old.id === scene.id)?.image ?? "",
                   })),
                 },
           ),

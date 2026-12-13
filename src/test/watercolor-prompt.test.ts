@@ -10,6 +10,7 @@ import { buildWatercolorPrompt } from "@/lib/watercolor-prompt";
 const scene = {
   storyTitle: "Paper boats",
   groundedVisuals: true,
+  sceneCount: 4,
   sceneIndex: 1,
   sceneCaption: "Two children launch paper boats in rainwater.",
   scenePrompt: "A group posing in the lane.",
@@ -111,7 +112,8 @@ it("preserves an explicitly Indian setting and cultural details when the story c
 });
 
 it("treats Hindi as spoken language and preserves a fairy tale setting through planning", async () => {
-  const approved = "शाम को सिंड्रेला की कुटिया के बाहर परी ने उसकी पोशाक को नीले गाउन में बदल दिया।";
+  const approved =
+    "शाम को सिंड्रेला की कुटिया के बाहर परी ने उसकी पोशाक को नीले गाउन में बदल दिया।";
   const visualSpec = {
     cast: "Cinderella and her fairy godmother",
     action: "The fairy godmother transforms Cinderella's dress",
@@ -177,10 +179,12 @@ it("treats Hindi as spoken language and preserves a fairy tale setting through p
     .text as string;
   expect(sent).toContain("Detected language: Hindi");
   expect(sent).toContain("Narration language never determines culture");
-  expect(
-    JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).generationConfig.responseJsonSchema
-      .properties.scenes.minItems,
-  ).toBe(4);
+
+  const scenes = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).generationConfig
+    .responseJsonSchema.properties.scenes;
+  expect(scenes.minItems).toBe(4);
+  expect(scenes).not.toHaveProperty("maxItems");
+  expect(sent).toContain("4 to 12 chronological drawable pages");
   expect(sent).not.toContain("Indian watercolor storybook plan");
 });
 

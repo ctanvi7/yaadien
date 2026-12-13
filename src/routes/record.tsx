@@ -23,7 +23,8 @@ import {
   normalizeAudioMimeType,
   pickSupportedAudioMimeType,
 } from "@/lib/audio-utils";
-import { MAX_AUDIO_BYTES } from "@/lib/gemini-types";
+import { MAX_UPLOAD_BYTES } from "@/lib/recording-transcription";
+import { AUTO_LANGUAGE } from "@/lib/story-language";
 import { formatTimecode } from "@/lib/story-data";
 import { useStorybook } from "@/lib/storybook-store";
 
@@ -31,7 +32,7 @@ const WAVEFORM_BARS = [
   18, 28, 16, 42, 30, 54, 24, 64, 46, 32, 72, 50, 38, 66, 28, 56, 44, 70, 36, 52, 24, 40, 26, 18,
 ];
 
-const LANGUAGE_CHOICES = ["Auto Detect", "Kannada", "Hindi", "English"] as const;
+const LANGUAGE_CHOICES = [AUTO_LANGUAGE, "Kannada", "Hindi", "Tamil", "Telugu", "English"] as const;
 
 type CaptureState = "idle" | "recording" | "paused" | "processing-audio" | "ready";
 
@@ -74,10 +75,6 @@ function RecordMemoryScreen() {
   const [captured, setCaptured] = useState<CapturedAudio | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
-  const [detectedLang, setDetectedLang] = useState<string>(
-    settings.selectedInputLanguage,
-  );
-
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -156,10 +153,10 @@ function RecordMemoryScreen() {
         setErrorMessage("No audio was captured. Please record again or upload an audio file.");
         return;
       }
-      if (blob.size > MAX_AUDIO_BYTES) {
+      if (source === "upload" && blob.size > MAX_UPLOAD_BYTES) {
         replaceCaptured(null);
         setCaptureState("idle");
-        setErrorMessage("Audio file is larger than 12 MB. Please record a shorter clip or choose a smaller file.");
+        setErrorMessage("This upload exceeds 128 MiB. Choose a smaller audio file.");
         return;
       }
 
@@ -208,8 +205,6 @@ function RecordMemoryScreen() {
     activeElapsedMsRef.current = 0;
     segmentStartMsRef.current = null;
 
-    setDetectedLang(settings.selectedInputLanguage);
-
     if (
       typeof navigator === "undefined" ||
       !navigator.mediaDevices?.getUserMedia ||
@@ -225,9 +220,10 @@ function RecordMemoryScreen() {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
       const preferredMime = pickSupportedAudioMimeType();
-      const recorder = preferredMime
-        ? new MediaRecorder(stream, { mimeType: preferredMime })
-        : new MediaRecorder(stream);
+      const recorder = new MediaRecorder(stream, {
+        ...(preferredMime ? { mimeType: preferredMime } : {}),
+        audioBitsPerSecond: 48000,
+      });
       chunksRef.current = [];
 
       recorder.ondataavailable = (e) => {
@@ -239,15 +235,19 @@ function RecordMemoryScreen() {
       recorder.onerror = () => {
         stopMediaTracks();
         setCaptureState("idle");
-        setErrorMessage("Recording encountered an error. Please try again or upload an audio file.");
+        setErrorMessage(
+          "Recording encountered an error. Please try again or upload an audio file.",
+        );
       };
 
       recorder.onstop = () => {
         stopMediaTracks();
-        const actualMime = recorder.mimeType || preferredMime || chunksRef.current[0]?.type || "audio/webm";
+        const actualMime =
+          recorder.mimeType || preferredMime || chunksRef.current[0]?.type || "audio/webm";
         const rawBlob = new Blob(chunksRef.current, { type: actualMime });
         chunksRef.current = [];
-        const fallbackSec = activeElapsedMsRef.current > 0 ? activeElapsedMsRef.current / 1000 : undefined;
+        const fallbackSec =
+          activeElapsedMsRef.current > 0 ? activeElapsedMsRef.current / 1000 : undefined;
         void finalizeAudioBlob(rawBlob, actualMime, "recording", fallbackSec);
       };
 
@@ -335,6 +335,16 @@ function RecordMemoryScreen() {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    if (
+      file.type &&
+      !file.type.startsWith("audio/") &&
+      file.type !== "application/octet-stream" &&
+      file.type !== "application/ogg" &&
+      !/^video\/(mp4|webm)$/.test(file.type)
+    ) {
+      setErrorMessage("Please select an audio file.");
+      return;
+    }
     stopSpeaking();
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
       mediaRecorderRef.current.stop();
@@ -380,7 +390,8 @@ function RecordMemoryScreen() {
         durationSec: captured.durationSec,
         source: captured.source,
         ...(captured.fileName ? { fileName: captured.fileName } : {}),
-        detectedLanguage: detectedLang,
+        detectedLanguage: AUTO_LANGUAGE,
+        languageHint: settings.selectedInputLanguage,
         recordedAt,
       });
       storyEvent("recording_saved", storyJobId(recordedAt), started, "SAVED", false, true);
@@ -455,7 +466,6 @@ function RecordMemoryScreen() {
                   type="button"
                   onClick={() => {
                     updateSettings({ selectedInputLanguage: lang });
-                    setDetectedLang(lang);
                   }}
                   className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                     active
@@ -521,7 +531,7 @@ function RecordMemoryScreen() {
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {isRecording
-              ? `Language hint: ${detectedLang} · Speak naturally`
+              ? `Language hint: ${settings.selectedInputLanguage} · Speak naturally`
               : isPaused
                 ? "Tap Resume to continue or Stop when finished"
                 : captured?.fileName
@@ -538,7 +548,11 @@ function RecordMemoryScreen() {
                 onClick={isPaused ? resumeRecording : pauseRecording}
                 className="storybook-pill inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-4 text-xs font-medium text-forest"
               >
-                {isPaused ? <Play className="h-3.5 w-3.5 fill-current" /> : <Pause className="h-3.5 w-3.5" />}
+                {isPaused ? (
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                ) : (
+                  <Pause className="h-3.5 w-3.5" />
+                )}
                 <span>{isPaused ? "Resume" : "Pause"}</span>
               </button>
               <button
@@ -620,6 +634,9 @@ function RecordMemoryScreen() {
             </button>
           </div>
 
+          <p className="text-center text-xs text-muted-foreground">
+            Automatic transcription supports up to 30 minutes and 128 MiB.
+          </p>
           <div className="flex w-full items-center justify-between gap-2 pt-0.5 text-xs">
             <input
               ref={fileInputRef}

@@ -2,11 +2,11 @@ import { storyEvent, storyJobId } from "@/lib/story-events";
 import { fallbackStoryTitle, storyLanguage } from "@/lib/story-language";
 import { recordIllustrationDiagnostics } from "@/lib/illustration-diagnostics";
 import {
-  getTranscriptForReview,
   isIllustratingStory,
   openApprovedStorybook,
   withinDeadline,
 } from "@/lib/storybook-pipeline";
+import { splitLocalStoryBeats } from "@/lib/local-visual-plan";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   AlertCircle,
@@ -31,7 +31,6 @@ import { speakGentleLine, stopSpeaking } from "@/lib/audio-engine";
 import {
   base64ToBlob,
   blobToBase64,
-  encodeRecordingForTranscription,
   normalizeAudioMimeType,
   pickSupportedAudioMimeType,
 } from "@/lib/audio-utils";
@@ -49,7 +48,13 @@ import {
   type PersistedDraftRecord,
   type PersistedSceneRecord,
 } from "@/lib/media-db";
-import { canSaveAutomaticTranscript, canStartTranscription, MAX_TRANSCRIPT_LENGTH, prepareTranscriptReview } from "@/lib/transcript-review";
+import {
+  canSaveAutomaticTranscript,
+  canStartTranscription,
+  MAX_TRANSCRIPT_LENGTH,
+  prepareTranscriptReview,
+} from "@/lib/transcript-review";
+import { transcribeRecording } from "@/lib/recording-transcription";
 import { formatTimecode } from "@/lib/story-data";
 import { useStorybook } from "@/lib/storybook-store";
 
@@ -70,7 +75,9 @@ type Stage =
   | "error";
 
 export const Route = createFileRoute("/processing")({
-  validateSearch: (search: Record<string, unknown>): { submit?: string; story?: string; prepare?: string } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { submit?: string; story?: string; prepare?: string } => ({
     ...(search["prepare"] === "1" ? { prepare: "1" } : {}),
     ...(search["submit"] === "1" ? { submit: "1" } : {}),
     ...(typeof search["story"] === "string" && /^memory-[a-zA-Z0-9-]+$/.test(search["story"])
@@ -192,112 +199,159 @@ function ProcessingWorkflow() {
     return () => clearTimeout(timer);
   }, [stage]);
 
-  const runTranscription = useCallback(async (retry = false) => {
-    if (!draft || draft.verbatimTranscript || activeTranscription.current || !aiStatus) return;
-    activeTranscription.current = true;
-    manualOverride.current = false;
-    setTranscriptionFailed(false);
-    setCanRetryTranscription(false);
-    setSlowTranscription(false);
-    setTranscriptionNotice("");
-    setStage("transcribing");
-    setErrorMessage(null);
-    const canApply = (stored: PersistedDraftRecord) =>
-      !manualOverride.current && canSaveAutomaticTranscript(stored, draft.recordedAt);
-    try {
-      const claimed = await patchDraft({ transcriptionState: "started" }, (stored) =>
-        canStartTranscription(stored, draft.recordedAt, retry),
-      );
-      if (manualOverride.current) return;
-      if (!claimed) {
-        setTranscriptionNotice("Automatic transcription was already started for this recording.");
-        setTranscriptionFailed(true);
-        setStage("error");
-        return;
-      }
-      const encoded = await withinDeadline(encodeRecordingForTranscription(draft.audioBlob), 10_000)
-        .catch(() => null);
-      if (manualOverride.current) return;
-      if (!encoded) {
-        await patchDraft({ transcriptionState: "settled" }, canApply);
+  const runTranscription = useCallback(
+    async (retry = false) => {
+      if (!draft || draft.verbatimTranscript || activeTranscription.current || !aiStatus) return;
+      activeTranscription.current = true;
+      manualOverride.current = false;
+      setTranscriptionFailed(false);
+      setCanRetryTranscription(false);
+      setSlowTranscription(false);
+      setTranscriptionNotice("");
+      setStage("transcribing");
+      setErrorMessage(null);
+      const attempt = `${Date.now()}-${Math.random()}`;
+      const canApply = (stored: PersistedDraftRecord) =>
+        !manualOverride.current &&
+        stored.transcriptionAttempt === attempt &&
+        canSaveAutomaticTranscript(stored, draft.recordedAt);
+      try {
+        const claimed = await patchDraft(
+          { transcriptionState: "started", transcriptionAttempt: attempt },
+          (stored) => canStartTranscription(stored, draft.recordedAt, retry, true),
+        );
         if (manualOverride.current) return;
-        setTranscriptionNotice("The recording couldn’t be prepared for automatic transcription.");
-        setTranscriptionFailed(true);
-        setStage("error");
-        return;
-      }
-      const started = Date.now();
-      const job = storyJobId(draft.recordedAt);
-      storyEvent("transcription_started", job, started, "DISPATCHED", true, true);
-      const review = await getTranscriptForReview(
-        transcribeMemoryFn({
-          data: { ...encoded, durationSec: draft.durationSec, languageHint: draft.detectedLanguage },
-        }),
-        aiStatus.transcriptionClientTimeoutMs,
-      );
-      storyEvent("transcription_completed", job, started, review.mode === "automatic" ? "SUCCESS" : review.code ?? "FAILED", true, true);
-      if (manualOverride.current) return;
-      if (review.mode === "manual") {
-        if (review.retryable) await patchDraft({ transcriptionState: "settled" }, canApply);
+        if (!claimed) {
+          setTranscriptionNotice("Automatic transcription was already started for this recording.");
+          setTranscriptionFailed(true);
+          setStage("error");
+          return;
+        }
+        const started = Date.now();
+        const job = storyJobId(draft.recordedAt);
+        storyEvent("transcription_started", job, started, "DISPATCHED", true, true);
+        const review = await transcribeRecording(
+          draft,
+          (data) =>
+            transcribeMemoryFn({
+              data: {
+                ...data,
+                ...(draft.languageHint ? { languageHint: draft.languageHint } : {}),
+              },
+            }),
+          aiStatus.transcriptionClientTimeoutMs,
+          () => manualOverride.current,
+        );
+        storyEvent(
+          "transcription_completed",
+          job,
+          started,
+          review.mode === "automatic" ? "SUCCESS" : (review.code ?? "FAILED"),
+          true,
+          true,
+        );
         if (manualOverride.current) return;
-        const notices: Record<string, string> = {
-          AI_NOT_CONFIGURED: "Automatic transcription hasn’t been configured.",
-          INVALID_AUDIO: "This recording format couldn’t be transcribed.",
-          PAYLOAD_TOO_LARGE: "This recording is too large for automatic transcription.",
-          TRANSCRIPTION_RATE_LIMITED: "The transcription service has reached its usage limit.",
-          TRANSCRIPTION_UNAVAILABLE: "The transcription service is temporarily unavailable.",
-          UPSTREAM_TIMEOUT: "The transcription service ran out of time.",
-          CLIENT_TIMEOUT: "The transcription request stopped responding.",
-        };
-        setTranscriptionNotice(notices[review.code ?? ""] ?? "The service couldn’t produce a complete transcript.");
-        setCanRetryTranscription(review.retryable);
+        if (review.mode === "manual") {
+          await patchDraft({ transcriptionState: "settled" }, canApply);
+          if (manualOverride.current) return;
+          const notices: Record<string, string> = {
+            TRANSCRIPTION_ACCESS_DENIED:
+              "The speech service denied access. Check the configured credentials.",
+            TRANSCRIPTION_MODEL_UNAVAILABLE: "The selected speech model is unavailable.",
+            TRANSCRIPTION_REJECTED: "The service rejected this audio format or request.",
+            UPSTREAM_ERROR:
+              "Could not reach the speech service. Check your connection and try again.",
+            INVALID_RESPONSE: "No complete, intelligible transcript was returned.",
+            TRANSCRIPT_TOO_LONG:
+              "The transcript exceeds 20,000 characters. Shorten it for review or save the full audio.",
+            AI_NOT_CONFIGURED: "Automatic transcription hasn’t been configured.",
+            INVALID_AUDIO: "This recording format couldn’t be transcribed.",
+            PAYLOAD_TOO_LARGE:
+              "Automatic transcription supports up to 30 minutes and 128 MiB. The original is saved.",
+            TRANSCRIPTION_RATE_LIMITED: "The transcription service has reached its usage limit.",
+            TRANSCRIPTION_UNAVAILABLE: "The transcription service is temporarily unavailable.",
+            UPSTREAM_TIMEOUT: "The transcription service ran out of time.",
+            CLIENT_TIMEOUT: "The transcription request stopped responding.",
+          };
+          const notice =
+            notices[review.code] ?? "The service could not produce a complete transcript.";
+          if (review.partial)
+            setManualTranscript(
+              (current) => current || review.partial.slice(0, MAX_TRANSCRIPT_LENGTH),
+            );
+          setTranscriptionNotice(
+            review.partial
+              ? notice + " The text below is incomplete. Check it against the original audio."
+              : notice,
+          );
+          setCanRetryTranscription(
+            !["INVALID_AUDIO", "PAYLOAD_TOO_LARGE", "AI_NOT_CONFIGURED"].includes(review.code),
+          );
+          setTranscriptionFailed(true);
+          setStage("error");
+          return;
+        }
+        const res = review.result;
+        if (!res.ok) return;
+        const saved = await patchDraft(
+          {
+            transcriptionState: "settled",
+            detectedLanguage: storyLanguage(res.data.verbatimTranscript, res.data.detectedLanguage),
+            verbatimTranscript: res.data.verbatimTranscript,
+            approvedTranscript: res.data.verbatimTranscript,
+            englishTranslation: res.data.englishTranslation,
+            summary: res.data.summary,
+            facts: res.data.facts,
+            clarifier: res.data.clarifier,
+            segments: res.data.segments,
+            corrected: false,
+          },
+          canApply,
+        );
+        if (manualOverride.current) return;
+        if (saved) setStage("review");
+        else {
+          setTranscriptionNotice("This recording changed while transcription was running.");
+          setTranscriptionFailed(true);
+          setStage("error");
+        }
+      } catch {
+        if (manualOverride.current) return;
+        await patchDraft({ transcriptionState: "settled" }, canApply).catch(() => false);
+        if (manualOverride.current) return;
+        setTranscriptionNotice("Automatic transcription could not be completed.");
+        setCanRetryTranscription(true);
         setTranscriptionFailed(true);
         setStage("error");
-        return;
+      } finally {
+        activeTranscription.current = false;
       }
-      const res = review.result;
-      if (!res.ok) return;
-      const saved = await patchDraft({
-        transcriptionState: "settled",
-        detectedLanguage: storyLanguage(res.data.verbatimTranscript, res.data.detectedLanguage),
-        verbatimTranscript: res.data.verbatimTranscript,
-        approvedTranscript: res.data.verbatimTranscript,
-        englishTranslation: res.data.englishTranslation,
-        summary: res.data.summary,
-        facts: res.data.facts,
-        clarifier: res.data.clarifier,
-        segments: res.data.segments,
-        corrected: false,
-      }, canApply);
-      if (manualOverride.current) return;
-      if (saved) setStage("review");
-      else {
-        setTranscriptionNotice("This recording changed while transcription was running.");
-        setTranscriptionFailed(true);
-        setStage("error");
-      }
-    } catch {
-      if (manualOverride.current) return;
-      setTranscriptionNotice("Automatic transcription couldn’t be completed.");
-      setTranscriptionFailed(true);
-      setStage("error");
-    } finally {
-      activeTranscription.current = false;
-    }
-  }, [aiStatus, draft, patchDraft]);
+    },
+    [aiStatus, draft, patchDraft],
+  );
 
   const useManualTranscription = () => {
     if (!draft) return;
     manualOverride.current = true;
     setEditingTranscript(true);
     setStage("review");
-    void patchDraft({ transcriptionState: "manual" },
+    void patchDraft(
+      { transcriptionState: "manual" },
       (stored) => stored.recordedAt === draft.recordedAt,
     ).catch(() => {});
   };
 
   useEffect(() => {
-    if (recoveryId || activeGeneration.current || activeTranscription.current || editingTranscript || transcriptionFailed || !draftReady || aiStatus === null) return;
+    if (
+      recoveryId ||
+      activeGeneration.current ||
+      activeTranscription.current ||
+      editingTranscript ||
+      transcriptionFailed ||
+      !draftReady ||
+      aiStatus === null
+    )
+      return;
     if (!draft) {
       setStage("ready-to-submit");
       return;
@@ -311,7 +365,12 @@ function ProcessingWorkflow() {
       return;
     }
     if (draft.transcriptionState) {
-      setTranscriptionNotice("Automatic transcription was already started for this recording.");
+      setCanRetryTranscription(draft.transcriptionState !== "manual");
+      setTranscriptionNotice(
+        draft.transcriptionState === "started"
+          ? "A previous request may still be running. Retry only if it was interrupted."
+          : "Your recording is saved. You can enter the transcript below.",
+      );
       setTranscriptionFailed(true);
       setStage("error");
       return;
@@ -322,22 +381,37 @@ function ProcessingWorkflow() {
       return;
     }
     setStage("ready-to-submit");
-  }, [aiStatus, draft, draftReady, editingTranscript, recoveryId, runTranscription, submit, transcriptionFailed]);
+  }, [
+    aiStatus,
+    draft,
+    draftReady,
+    editingTranscript,
+    recoveryId,
+    runTranscription,
+    submit,
+    transcriptionFailed,
+  ]);
 
   const reviewManualTranscript = async () => {
     const review = prepareTranscriptReview(manualTranscript);
     if (!draft || !review || savingTranscript) return;
     setSavingTranscript(true);
     try {
-      const saved = await patchDraft({
-        ...review,
-        transcriptionState: "manual",
-        detectedLanguage: storyLanguage(review.verbatimTranscript, draft.verbatimTranscript ? draft.detectedLanguage : "Original speech"),
-        ...(draft.verbatimTranscript
-          ? { verbatimTranscript: draft.verbatimTranscript, corrected: true }
-          : {}),
-        englishTranslation: "",
-      }, (stored) => stored.recordedAt === draft.recordedAt);
+      const saved = await patchDraft(
+        {
+          ...review,
+          transcriptionState: "manual",
+          detectedLanguage: storyLanguage(
+            review.verbatimTranscript,
+            draft.verbatimTranscript ? draft.detectedLanguage : "Original speech",
+          ),
+          ...(draft.verbatimTranscript
+            ? { verbatimTranscript: draft.verbatimTranscript, corrected: true }
+            : {}),
+          englishTranslation: "",
+        },
+        (stored) => stored.recordedAt === draft.recordedAt,
+      );
       if (!saved) throw new Error("Recording changed");
       setEditingTranscript(false);
       setShowVerbatim(true);
@@ -383,15 +457,19 @@ function ProcessingWorkflow() {
         toast.error(res.message);
         return;
       }
-      await patchDraft({
-        approvedTranscript: res.data.approvedTranscript,
-        englishTranslation: res.data.englishTranslation,
-        summary: res.data.summary,
-        facts: res.data.facts,
-        segments: res.data.segments,
-        clarifier: null,
-        corrected: true,
-      });
+      await patchDraft(
+        {
+          detectedLanguage: storyLanguage(res.data.approvedTranscript, draft.detectedLanguage),
+          approvedTranscript: res.data.approvedTranscript,
+          englishTranslation: res.data.englishTranslation,
+          summary: res.data.summary,
+          facts: res.data.facts,
+          segments: res.data.segments,
+          clarifier: null,
+          corrected: true,
+        },
+        (stored) => stored.recordedAt === draft.recordedAt,
+      );
       setCorrectionText("");
       toast.success(
         "Correction saved. Your original verbatim transcript and voice remain untouched.",
@@ -512,10 +590,11 @@ function ProcessingWorkflow() {
           sceneCaption: savedScene.caption.slice(0, 600),
           visualSpec: savedScene.visualSpec,
           groundedVisuals: latest.groundedVisuals,
-                ...(latest.artBible ? { artBible: latest.artBible } : {}),
-                ...(latest.characterBible ? { characterBible: latest.characterBible } : {}),
+          ...(latest.artBible ? { artBible: latest.artBible } : {}),
+          ...(latest.characterBible ? { characterBible: latest.characterBible } : {}),
           imageCorrection: correctedDescription ?? savedScene.imageCorrection,
           sceneIndex,
+          sceneCount: latest.scenes.length,
         },
       });
       recordIllustrationDiagnostics(latest.id, imgRes.diagnostics);
@@ -566,8 +645,8 @@ function ProcessingWorkflow() {
       const language = storyLanguage(transcript, draft.detectedLanguage);
       const title = audioOnlyTitle.trim() || fallbackStoryTitle(transcript, language);
       const dur = draft.durationSec;
-      const slice = dur / 4;
-      const words = (draft.approvedTranscript ?? "").trim().split(/\s+/).filter(Boolean);
+      const beats = splitLocalStoryBeats(transcript, dur);
+      const slice = dur / beats.length;
       const storyId = `memory-${Date.now()}`;
       const newStory: PersistedPersonalStory = {
         id: storyId,
@@ -587,16 +666,14 @@ function ProcessingWorkflow() {
         approvedTranscript: draft.approvedTranscript ?? draft.verbatimTranscript ?? "",
         facts: draft.facts ?? [],
         visualGuide: "",
-        scenes: [0, 1, 2, 3].map((idx) => {
+        scenes: beats.map((excerpt, idx) => {
           const startSec = idx * slice;
           const endSec = (idx + 1) * slice;
           const segments = draft.segments?.filter(
             (segment) => segment.startSec >= startSec && segment.startSec < endSec,
           );
-          const excerpt = words
-            .slice(Math.floor((idx * words.length) / 4), Math.floor(((idx + 1) * words.length) / 4))
-            .join(" ");
-          const fallback = excerpt || draft.summary || `Audio Story · Part ${idx + 1} of 4`;
+          const fallback =
+            excerpt || draft.summary || `Audio Story · Part ${idx + 1} of ${beats.length}`;
           return {
             id: `scene-${idx + 1}`,
             caption: segments?.map((segment) => segment.text).join(" ") || fallback,
@@ -746,7 +823,8 @@ function ProcessingWorkflow() {
                 </span>
               </div>
               <p className="mt-2 font-serif text-base leading-relaxed text-ink">
-                Your voice recording ({formatTimecode(draft.durationSec)}) is saved on this device. Automatic transcription isn’t available.
+                Your voice recording ({formatTimecode(draft.durationSec)}) is saved on this device.
+                Automatic transcription isn’t available.
               </p>
               <p className="mt-1.5 text-xs text-muted-foreground">
                 You can save your voice right now as a personal audio story, or try the separate
@@ -810,9 +888,11 @@ function ProcessingWorkflow() {
           <section role="status" className="storybook-card mt-5 w-full rounded-2xl p-4 text-left">
             <p className="font-serif text-lg font-semibold text-ink">
               {stage === "transcribing"
-                ? slowTranscription ? "This is taking a little longer. Your recording is saved." : "Transcribing your words…"
+                ? slowTranscription
+                  ? "This is taking a little longer. Your recording is saved."
+                  : "Transcribing your words…"
                 : stage === "planning-scenes"
-                  ? "Shaping four chronological scenes..."
+                  ? "Shaping your story into scenes..."
                   : "Painting watercolor illustrations..."}
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -821,7 +901,11 @@ function ProcessingWorkflow() {
                 : "Your original voice recording stays untouched as the family heirloom."}
             </p>
             {stage === "transcribing" && (
-              <button type="button" onClick={useManualTranscription} className="mt-2 min-h-11 text-sm text-forest underline">
+              <button
+                type="button"
+                onClick={useManualTranscription}
+                className="mt-2 min-h-11 text-sm text-forest underline"
+              >
                 Enter transcript manually
               </button>
             )}
@@ -885,7 +969,10 @@ function ProcessingWorkflow() {
               className="storybook-card mt-5 w-full rounded-2xl p-4 text-left"
               aria-label="Manual transcription"
             >
-              <p role={transcriptionFailed ? "status" : undefined} className="font-serif text-lg text-forest">
+              <p
+                role={transcriptionFailed ? "status" : undefined}
+                className="font-serif text-lg text-forest"
+              >
                 {editingTranscript
                   ? "Edit transcript"
                   : "We saved your recording, but couldn’t transcribe it automatically."}
@@ -894,7 +981,11 @@ function ProcessingWorkflow() {
                 Your original recording is saved. Listen below, then type or use your device’s
                 keyboard dictation to enter the spoken words.
               </p>
-              {transcriptionNotice && <p role="status" className="mt-2 text-sm text-forest">{transcriptionNotice}</p>}
+              {transcriptionNotice && (
+                <p role="status" className="mt-2 text-sm text-forest">
+                  {transcriptionNotice}
+                </p>
+              )}
               <audio
                 className="mt-3 w-full"
                 controls
@@ -924,11 +1015,20 @@ function ProcessingWorkflow() {
               {(transcriptionFailed || (editingTranscript && !draft.verbatimTranscript)) && (
                 <div className="mt-3 flex flex-wrap gap-2 text-sm">
                   {canRetryTranscription && (
-                    <button type="button" className="min-h-11 px-2 text-forest underline" onClick={() => void runTranscription(true)}>
+                    <button
+                      type="button"
+                      className="min-h-11 px-2 text-forest underline"
+                      onClick={() => void runTranscription(true)}
+                    >
                       Retry transcription
                     </button>
                   )}
-                  <button type="button" disabled={isSavingAudioOnly} className="min-h-11 px-2 text-forest underline" onClick={() => void handleSaveAudioOnlyStory()}>
+                  <button
+                    type="button"
+                    disabled={isSavingAudioOnly}
+                    className="min-h-11 px-2 text-forest underline"
+                    onClick={() => void handleSaveAudioOnlyStory()}
+                  >
                     Save as an audio-only memory
                   </button>
                 </div>
@@ -947,7 +1047,11 @@ function ProcessingWorkflow() {
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold tracking-wider uppercase text-forest">
-                  Story language: {storyLanguage(draft.approvedTranscript ?? draft.verbatimTranscript ?? "", draft.detectedLanguage)}
+                  Story language:{" "}
+                  {storyLanguage(
+                    draft.approvedTranscript ?? draft.verbatimTranscript ?? "",
+                    draft.detectedLanguage,
+                  )}
                 </span>
                 <button
                   type="button"
@@ -1113,9 +1217,10 @@ function ProcessingWorkflow() {
                     <p className="text-[11px] text-muted-foreground">
                       {scene.imageStatus === "ready"
                         ? "Illustration ready"
-                        : scene.imageError || (isIllustratingStory(createdStory.id)
-                          ? "Painting in progress · audio story available"
-                          : "Illustration unfinished · audio story available")}
+                        : scene.imageError ||
+                          (isIllustratingStory(createdStory.id)
+                            ? "Painting in progress · audio story available"
+                            : "Illustration unfinished · audio story available")}
                     </p>
                   </div>
                   <div className="flex shrink-0 flex-col gap-1">

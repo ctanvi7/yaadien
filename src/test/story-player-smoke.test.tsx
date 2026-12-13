@@ -46,7 +46,7 @@ vi.mock("@/lib/storybook-store", () => ({
   }),
 }));
 
-it("opens a saved book silently and follows the audio after pausing, seeking and changing caption mode", () => {
+it("opens a legacy two-page saved book silently and follows the audio after pausing, seeking and changing caption mode", () => {
   const Player = Route.options.component!;
   const { container, unmount } = render(<Player />);
   const audio = container.querySelector("audio")!;
@@ -84,4 +84,40 @@ it("opens a saved book silently and follows the audio after pausing, seeking and
   fireEvent.seeked(audio);
   expect(shown()).toBe("हमने");
   unmount();
+});
+
+it.each([2, 3, 4, 5, 8, 12])("navigates and replays %i pages with missing artwork", (count) => {
+  const original = story.scenes;
+  story.scenes = Array.from({ length: count }, (_, index) => ({
+    ...original[0]!,
+    id: String(index),
+    image: "",
+    startSec: (index * 20) / count,
+    endSec: ((index + 1) * 20) / count,
+  }));
+  const Player = Route.options.component!;
+  const { container, unmount } = render(<Player />);
+  try {
+    const next = screen.getByLabelText("Next page") as HTMLButtonElement;
+    const previous = screen.getByLabelText("Previous page") as HTMLButtonElement;
+    const audio = container.querySelector("audio")!;
+    expect(previous.disabled).toBe(true);
+    for (let page = 1; page <= count; page++) {
+      expect(screen.getByText(`Page ${page} of ${count}`)).toBeTruthy();
+      fireEvent.click(next);
+      audio.currentTime = Math.floor(audio.currentTime * 1e6) / 1e6;
+      fireEvent.seeked(audio);
+    }
+    expect(next.disabled).toBe(true);
+    fireEvent.click(previous);
+    expect(screen.getByText(`Page ${count - 1} of ${count}`)).toBeTruthy();
+    audio.currentTime = 20;
+    fireEvent.timeUpdate(audio);
+    vi.spyOn(audio, "play").mockResolvedValue();
+    fireEvent.click(screen.getByLabelText("Replay story narration"));
+    expect(audio.currentTime).toBe(0);
+  } finally {
+    unmount();
+    story.scenes = original;
+  }
 });

@@ -20,6 +20,7 @@ export const YAADEIN_ART_BIBLE: StoryArtBible = {
 
 interface WatercolorInput {
   sceneIndex: number;
+  sceneCount?: number;
   scenePrompt: string;
   sceneCaption?: string | undefined;
   visualGuide: string;
@@ -102,7 +103,7 @@ export function buildWatercolorPrompt(input: WatercolorInput) {
   const art = input.artBible ?? YAADEIN_ART_BIBLE;
   const intro = [
     "Same illustrator, same sitting: keep brushwork, faces, hair, costumes, palette and recurring settings consistent across pages.",
-    `Page ${input.sceneIndex + 1} of 4.`,
+    `Page ${input.sceneIndex + 1}${input.sceneCount ? ` of ${input.sceneCount}` : ""}.`,
     spec && `On-screen cast only: ${spec.cast}`,
   ]
     .filter(Boolean)

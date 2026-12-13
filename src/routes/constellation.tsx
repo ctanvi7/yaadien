@@ -1,13 +1,11 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowRight, Play, Sparkles, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useStorybook } from "@/lib/storybook-store";
+import { memoryNodes } from "@/lib/story-discovery";
 import { BottomNav, StorybookShell } from "@/components/StorybookChrome";
-import {
-  CONSTELLATION_EDGES,
-  CONSTELLATION_NODES,
-  type ConstellationNode,
-} from "@/lib/story-data";
+import { CONSTELLATION_EDGES } from "@/lib/story-data";
 
 export const Route = createFileRoute("/constellation")({
   head: () => ({
@@ -30,9 +28,42 @@ export const Route = createFileRoute("/constellation")({
 });
 
 function ConstellationScreen() {
-  const [selectedNode, setSelectedNode] = useState<ConstellationNode | null>(null);
-
-  const nodeMap = new Map(CONSTELLATION_NODES.map((n) => [n.id, n]));
+  const { stories } = useStorybook();
+  const nodes = useMemo(() => memoryNodes(stories), [stories]);
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const [selected, setSelected] = useState<string | null>(null);
+  const selectedNode = selected ? nodeMap.get(selected) : undefined;
+  const extent = nodes.reduce((max, n) => Math.max(max, Math.abs(n.x - 50), Math.abs(n.y - 50)), 0);
+  const fit = Math.min(1, 49 / (extent + 16));
+  const [view, setView] = useState<{ scale: number; x: number; y: number } | null>(null);
+  const camera = view ?? { scale: fit, x: 0, y: 0 };
+  const map = useRef<HTMLElement>(null);
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+  const zoom = useCallback(
+    (factor: number, x = 0, y = 0) => {
+      setView((previous) => {
+        const current = previous ?? { scale: fit, x: 0, y: 0 };
+        const scale = Math.min(3, Math.max(Math.min(fit, 0.45), current.scale * factor));
+        const ratio = scale / current.scale;
+        return { scale, x: x + (current.x - x) * ratio, y: y + (current.y - y) * ratio };
+      });
+    },
+    [fit],
+  );
+  useEffect(() => {
+    const element = map.current!;
+    function wheel(event: WheelEvent) {
+      event.preventDefault();
+      const rect = element.getBoundingClientRect();
+      zoom(
+        Math.exp(-Math.max(-200, Math.min(200, event.deltaY)) * 0.002),
+        event.clientX - rect.left - rect.width / 2,
+        event.clientY - rect.top - rect.height / 2,
+      );
+    }
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => element.removeEventListener("wheel", wheel);
+  }, [zoom]);
 
   return (
     <StorybookShell dark className="overflow-hidden">
@@ -66,68 +97,97 @@ function ConstellationScreen() {
         </header>
 
         {/* Interactive Star Map */}
-        <main className="relative z-10 my-2 flex-1 min-h-[430px] w-full">
-          {/* Constellation connecting lines */}
-          <svg
-            viewBox="0 0 100 100"
-            preserveAspectRatio="none"
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 h-full w-full"
+        <div className="relative z-10 flex justify-center gap-3 text-parchment">
+          <button className="p-2" aria-label="Zoom out" onClick={() => zoom(0.8)}>
+            &minus;
+          </button>
+          <button className="p-2" onClick={() => setView(null)}>
+            Reset view
+          </button>
+          <button className="p-2" aria-label="Zoom in" onClick={() => zoom(1.25)}>
+            +
+          </button>
+        </div>
+        <main
+          ref={map}
+          aria-label="Memory map"
+          className="relative z-10 my-2 flex-1 min-h-[430px] w-full touch-none select-none overflow-hidden cursor-grab active:cursor-grabbing"
+          onPointerDown={(e) => {
+            if (e.button !== 0 || (e.target as Element).closest("button")) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            drag.current = { id: e.pointerId, x: e.clientX - camera.x, y: e.clientY - camera.y };
+          }}
+          onPointerMove={(e) => {
+            const start = drag.current;
+            if (start?.id === e.pointerId)
+              setView({ ...camera, x: e.clientX - start.x, y: e.clientY - start.y });
+          }}
+          onLostPointerCapture={() => {
+            drag.current = null;
+          }}
+        >
+          <div
+            className="absolute inset-0"
+            style={{ transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.scale})` }}
           >
-            {CONSTELLATION_EDGES.map(([fromId, toId]) => {
-              const a = nodeMap.get(fromId);
-              const b = nodeMap.get(toId);
-              if (!a || !b) return null;
+            {/* Constellation connecting lines */}
+            <svg
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 h-full w-full"
+            >
+              {CONSTELLATION_EDGES.map(([fromId, toId]) => {
+                const a = nodeMap.get(fromId);
+                const b = nodeMap.get(toId);
+                if (!a || !b) return null;
+                return (
+                  <line
+                    key={`${fromId}-${toId}`}
+                    x1={a.x}
+                    y1={a.y}
+                    x2={b.x}
+                    y2={b.y}
+                    stroke="var(--mustard)"
+                    strokeOpacity="0.45"
+                    strokeWidth="0.4"
+                    strokeDasharray="1.2 1.2"
+                  />
+                );
+              })}
+            </svg>
+
+            {/* Glowing memory nodes */}
+            {nodes.map((node, index) => {
+              const isSelected = selectedNode?.id === node.id;
               return (
-                <line
-                  key={`${fromId}-${toId}`}
-                  x1={a.x}
-                  y1={a.y}
-                  x2={b.x}
-                  y2={b.y}
-                  stroke="var(--mustard)"
-                  strokeOpacity="0.45"
-                  strokeWidth="0.4"
-                  strokeDasharray="1.2 1.2"
-                />
+                <motion.button
+                  key={node.id}
+                  type="button"
+                  onClick={() => setSelected(node.id)}
+                  initial={{ opacity: 0, scale: 0.85 }}
+                  animate={{ opacity: 1, scale: isSelected ? 1.12 : 1 }}
+                  transition={{ delay: Math.min(index, 6) * 0.08, duration: 0.45 }}
+                  style={{ left: `${node.x}%`, top: `${node.y}%` }}
+                  aria-label={`${node.label} by ${node.storyteller}, ${node.year}`}
+                  className="group absolute flex w-24 flex-col items-center -translate-x-1/2 -translate-y-1/2 focus:outline-none"
+                >
+                  <span
+                    className={`relative block h-16 w-16 overflow-hidden rounded-full border-2 transition-all sm:h-[70px] sm:w-[70px] ${
+                      isSelected
+                        ? "border-mustard shadow-[0_0_24px_rgba(214,181,110,0.9)]"
+                        : "border-parchment/75 shadow-[0_0_16px_rgba(248,238,219,0.45)] group-hover:scale-105"
+                    }`}
+                  >
+                    <img src={node.image} alt={node.label} className="h-full w-full object-cover" />
+                  </span>
+                  <span className="mt-1 block max-w-full truncate rounded-full bg-twilight-deep/75 px-2 py-0.5 text-[10px] font-medium text-parchment backdrop-blur-xs">
+                    {node.label}
+                  </span>
+                </motion.button>
               );
             })}
-          </svg>
-
-          {/* Glowing memory nodes */}
-          {CONSTELLATION_NODES.map((node, index) => {
-            const isSelected = selectedNode?.id === node.id;
-            return (
-              <motion.button
-                key={node.id}
-                type="button"
-                onClick={() => setSelectedNode(node)}
-                initial={{ opacity: 0, scale: 0.85 }}
-                animate={{ opacity: 1, scale: isSelected ? 1.12 : 1 }}
-                transition={{ delay: index * 0.08, duration: 0.45 }}
-                style={{ left: `${node.x}%`, top: `${node.y}%` }}
-                aria-label={`${node.label} by ${node.storyteller}, ${node.year}`}
-                className="group absolute -translate-x-1/2 -translate-y-1/2 focus:outline-none"
-              >
-                <span
-                  className={`relative block h-16 w-16 overflow-hidden rounded-full border-2 transition-all sm:h-[70px] sm:w-[70px] ${
-                    isSelected
-                      ? "border-mustard shadow-[0_0_24px_rgba(214,181,110,0.9)]"
-                      : "border-parchment/75 shadow-[0_0_16px_rgba(248,238,219,0.45)] group-hover:scale-105"
-                  }`}
-                >
-                  <img
-                    src={node.image}
-                    alt={node.label}
-                    className="h-full w-full object-cover"
-                  />
-                </span>
-                <span className="mt-1 block rounded-full bg-twilight-deep/75 px-2 py-0.5 text-[10px] font-medium text-parchment backdrop-blur-xs">
-                  {node.label}
-                </span>
-              </motion.button>
-            );
-          })}
+          </div>
         </main>
 
         {/* Selected Node Preview Card */}
@@ -150,7 +210,7 @@ function ConstellationScreen() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setSelectedNode(null)}
+                  onClick={() => setSelected(null)}
                   aria-label="Close memory preview"
                   className="rounded-full p-1 text-muted-foreground hover:bg-parchment-deep"
                 >

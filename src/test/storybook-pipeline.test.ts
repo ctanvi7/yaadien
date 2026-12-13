@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  applyBackgroundPlan,
   finishApprovedStorybook,
   getTranscriptForReview,
   illustrateStorybook,
   openApprovedStorybook,
-  WATERCOLOR_PLACEHOLDERS,
+  PERSONAL_PLACEHOLDER,
 } from "@/lib/storybook-pipeline";
 import type { ScenePlanResult } from "@/lib/gemini-types";
 import type {
@@ -72,7 +73,9 @@ describe("deadline-safe storybook", () => {
     const db = await savedStory();
     const { initial } = db;
     expect(db.open).toHaveBeenCalledWith(initial.id);
-    expect(initial.scenes.map((page) => page.placeholderImage)).toEqual(WATERCOLOR_PLACEHOLDERS);
+    expect(initial.scenes.map((page) => page.placeholderImage)).toEqual(
+      Array(initial.scenes.length).fill(PERSONAL_PLACEHOLDER),
+    );
     const visualSpec = {
       cast: "Grandmother",
       action: "Grandmother pours tea",
@@ -183,4 +186,145 @@ describe("deadline-safe storybook", () => {
     ).toBe(true);
     expect(story.audioBlob).toBe(draft.audioBlob);
   });
+});
+
+it.each([4, 5, 8, 12])(
+  "adopts a %i-page plan and paints sequentially through a failed page",
+  async (count) => {
+    const story = await openApprovedStorybook(
+      { ...draft, approvedTranscript: "We went home. It rained." },
+      "memory-variable",
+      { save: async () => {}, open: async () => {} },
+    );
+    const pages = Array.from({ length: count }, (_, i) => ({
+      id: "duplicate",
+      caption: "Tea " + i,
+      originalCaption: "Tea " + i,
+      startSec: i,
+      endSec: i + 1,
+      imagePrompt: "Grandmother pours tea",
+      visualSpec: {
+        action: "Grandmother pours tea",
+        cast: "Grandmother",
+        objects: ["tea"],
+        setting: "",
+        atmosphere: "",
+        continuity: "",
+      },
+    }));
+    const saved = applyBackgroundPlan(story, {
+      title: "Tea",
+      tags: ["tea"],
+      era: "Home",
+      visualGuide: "Tea",
+      scenes: pages,
+    });
+    expect(new Set(saved.scenes.map((s) => s.id)).size).toBe(count);
+    const dispatched: number[] = [];
+    let running = 0,
+      peak = 0;
+    await illustrateStorybook(
+      saved,
+      async (_, index) => {
+        dispatched.push(index);
+        peak = Math.max(peak, ++running);
+        await Promise.resolve();
+        running--;
+        return index === 0
+          ? { ok: false, code: "UPSTREAM_ERROR", message: "failed" }
+          : { ok: true, imageBase64: "YQ==", mimeType: "image/png" };
+      },
+      async (id, patch) => {
+        Object.assign(
+          saved.scenes.find((s) => s.id === id)!,
+          patch,
+        );
+      },
+    );
+    expect(peak).toBe(1);
+    expect(dispatched).toEqual(pages.map((_, i) => i));
+    expect(saved.scenes[0]?.imageStatus).toBe("failed");
+    expect(saved.scenes.slice(1).every((s) => s.imageBlob?.size)).toBe(true);
+    expect(saved.audioBlob).toBe(story.audioBlob);
+  },
+);
+
+it.each([
+  ["very short", "Home.", 4],
+  ["short", "Grandmother pours tea. I carry the cup to my father.", 4],
+  [
+    "medium",
+    "We lived in Mysore. Our cousins arrived. Grandmother made pickle. We took a jar. She caught us.",
+    5,
+  ],
+  [
+    "long",
+    "We packed our bags. Father drove us to the station. We boarded a train. Our cousins met us. We walked to the house. Grandmother made sweets. We drew rangoli. We lit lamps. Grandpa played the flute. We fell asleep.",
+    10,
+  ],
+] as const)("creates a %s memory with valid pages", async (_, approvedTranscript, count) => {
+  const book = await openApprovedStorybook({ ...draft, approvedTranscript }, "memory-length", {
+    save: async () => {},
+    open: async () => {},
+  });
+  expect(book.scenes).toHaveLength(count);
+  expect(new Set(book.scenes.map((scene) => scene.id)).size).toBe(count);
+  for (const [i, scene] of book.scenes.entries()) {
+    expect(scene.caption.trim()).toBeTruthy();
+    expect(approvedTranscript).toContain(scene.originalCaption);
+    expect(scene.startSec).toBe(i ? book.scenes[i - 1]!.endSec : 0);
+    expect(scene.endSec).toBeGreaterThan(scene.startSec);
+    expect(scene.placeholderImage).toBe(PERSONAL_PLACEHOLDER);
+  }
+  expect(book.scenes.at(-1)?.endSec).toBe(draft.durationSec);
+});
+
+it("frames one remembered event four ways and retains it after an undersized plan", async () => {
+  const approvedTranscript =
+    "My grandmother and I sat outside every evening while she told me stories.";
+  const book = await openApprovedStorybook({ ...draft, approvedTranscript }, "memory-evening", {
+    save: async () => {},
+    open: async () => {},
+  });
+  expect(book.scenes.map((s) => s.caption).join(" ")).toBe(approvedTranscript);
+  expect(book.scenes).toHaveLength(4);
+  expect(new Set(book.scenes.map((s) => s.visualSpec?.framing)).size).toBe(4);
+  expect(book.scenes.every((s) => s.visualSpec?.sourceQuote === approvedTranscript)).toBe(true);
+  for (const size of [2, 3]) {
+    expect(
+      applyBackgroundPlan(book, {
+        title: "Evenings",
+        era: book.era,
+        tags: book.tags,
+        visualGuide: book.visualGuide,
+        scenes: book.scenes.slice(0, size),
+      }),
+    ).toBe(book);
+  }
+  const attempts: number[] = [];
+  await illustrateStorybook(
+    book,
+    async (_, index) => {
+      attempts.push(index);
+      return { ok: true, imageBase64: "YQ==", mimeType: "image/png" };
+    },
+    async () => {},
+  );
+  expect(attempts).toEqual([0, 1, 2, 3]);
+});
+
+it("keeps ordered local beats within bounds regardless of speaking speed", async () => {
+  for (const count of [2, 5, 8, 19]) {
+    const approvedTranscript = Array.from(
+      { length: count },
+      (_, i) => `We visited house ${i}.`,
+    ).join(" ");
+    const book = await openApprovedStorybook(
+      { ...draft, approvedTranscript, durationSec: count === 2 ? 480 : 120 },
+      "memory-beats",
+      { save: async () => {}, open: async () => {} },
+    );
+    expect(book.scenes).toHaveLength(Math.max(4, Math.min(12, count)));
+    expect(book.scenes.map((s) => s.caption).join(" ")).toBe(approvedTranscript);
+  }
 });

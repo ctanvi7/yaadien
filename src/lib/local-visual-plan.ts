@@ -1,3 +1,4 @@
+import { MIN_STORY_SCENES, MAX_STORY_SCENES } from "./story-limits";
 import type { SceneVisualSpec, StoryCharacter } from "./gemini-types";
 
 // This deliberately small vocabulary recognizes visible evidence, not story titles.
@@ -37,7 +38,8 @@ export function localVisualSpec(beat: string): SceneVisualSpec | undefined {
     mood: "Quiet, tender picture-book storytelling",
     continuity: "",
     ...(rapunzel && hair && cast.includes("Rapunzel")
-      ? { appearanceFocus: `Keep Rapunzel’s ${hairDescription} clearly visible.` } : {}),
+      ? { appearanceFocus: `Keep Rapunzel’s ${hairDescription} clearly visible.` }
+      : {}),
     framing: "Medium shot",
     ...(beat.length <= 400 ? { sourceQuote: beat } : {}),
   });
@@ -101,13 +103,20 @@ export function localVisualSpec(beat: string): SceneVisualSpec | undefined {
       return make("Cinderella", "Cinderella loses a glass slipper", ["glass slipper"], setting);
     }
     if (slipper && has(/\b(?:puts on|wears|tries on)\b|पहन|ಧರಿಸ/iu)) {
-      return make(prince ? "Cinderella and the prince" : "Cinderella",
-        "Cinderella wears the glass slipper", ["glass slipper"], setting);
+      return make(
+        prince ? "Cinderella and the prince" : "Cinderella",
+        "Cinderella wears the glass slipper",
+        ["glass slipper"],
+        setting,
+      );
     }
     if (prince && has(/\bdanc(?:es|ed|ing)\b|नाच|नृत्य|ನೃತ್ಯ/iu)) {
       return make("Cinderella and the prince", "Cinderella dances with the prince", [], setting);
     }
-    if (palace && has(/\b(?:arrives?|arrived|enters?|entered|reaches?|reached)\b|पहुँच|पहुंच|प्रवेश|ತಲುಪ/iu)) {
+    if (
+      palace &&
+      has(/\b(?:arrives?|arrived|enters?|entered|reaches?|reached)\b|पहुँच|पहुंच|प्रवेश|ತಲುಪ/iu)
+    ) {
       return make("Cinderella", "Cinderella arrives at the palace", [], setting);
     }
   }
@@ -128,12 +137,98 @@ export function localVisualSpec(beat: string): SceneVisualSpec | undefined {
   return undefined;
 }
 
-// Keep the approved text in order. Prefer partitions that keep drawable evidence
-// together, while avoiding combining two independently drawable sentences.
-export function splitLocalStoryBeats(transcript: string): string[] | undefined {
+// For short, concrete English actions, retain the exact wording instead of
+// guessing the narrator's age, relationships, surroundings or next action.
+function shortMemorySpec(source: string): SceneVisualSpec | undefined {
+  const known = localVisualSpec(source);
+  if (known) return known;
+  if (
+    source.length > 280 ||
+    !/^[\p{Script=Latin}\p{P}\p{Zs}\d]+$/u.test(source) ||
+    /\b(?:never|not|instead of|without|no)\b|n['\u2019]t\b/i.test(source) ||
+    !/\b(?:sat|sit|walked|ran|held|carried|carry|watched|told|read|played|cooked|baked|rode|danced|sang|hugged|smiled)\b/i.test(
+      source,
+    )
+  )
+    return undefined;
+  return {
+    cast: "Only the people described in the action",
+    action: source,
+    sourceQuote: source,
+    objects: [],
+    setting: "",
+    atmosphere: "",
+    continuity: "",
+  };
+}
+
+// Keep the full evidence for each camera angle, even when a caption spans pages.
+const shortShots = [
+  "Wide establishing shot of the stated subjects",
+  "Medium shot showing the stated setting",
+  "Close-up of the described action",
+  "Closing view of the same moment from another angle",
+];
+
+export function splitLocalStoryBeats(transcript: string, duration = 0): string[] {
+  return planLocalVisualBeats(transcript, duration).map(({ caption }) => caption);
+}
+
+export function planLocalVisualBeats(transcript: string, duration: number) {
+  const units = orderedUnits(transcript);
+  if (units.length >= MIN_STORY_SCENES)
+    return units.map((caption) => ({ caption, visualSpec: localVisualSpec(caption) }));
+
+  // Audio-only saves may have no transcript. The caller supplies page labels.
+  if (!units.length) units.push("");
+  const words = units.map((unit) => unit.split(/\s+/));
+  const counts = units.map(() => 1);
+  const totalWords = words.reduce((sum, part) => sum + part.length, 0);
+  // Pacing only influences dense speech with few sentence boundaries.
+  const wordsPerPage = duration > totalWords ? 55 : 65;
+  const target = Math.min(
+    MAX_STORY_SCENES,
+    Math.max(MIN_STORY_SCENES, Math.ceil(totalWords / wordsPerPage)),
+  );
+  for (let page = units.length; page < target; page++) {
+    const largest = words.reduce(
+      (best, part, i) =>
+        part.length / counts[i]! > words[best]!.length / counts[best]! ? i : best,
+      0,
+    );
+    counts[largest]!++;
+  }
+
+  let page = 0;
+  return units.flatMap((source, i) => {
+    const count = counts[i]!;
+    const tokens = words[i]!;
+    const spec = shortMemorySpec(source);
+    // Hold a brief caption across shots if splitting would leave isolated words.
+    const phrases = source.split(
+      /\s+(?=(?:while|every|sat|then|during|after|before|beside|under|near|to my|on the|in the)\b)/i,
+    );
+    const parts = phrases.length >= count ? phrases : tokens;
+    return Array.from({ length: count }, (_, j) => {
+      const caption =
+        parts === tokens && tokens.length < count * 2
+          ? source
+          : parts
+              .slice(
+                Math.floor((j * parts.length) / count),
+                Math.floor(((j + 1) * parts.length) / count),
+              )
+              .join(" ");
+      const framing = shortShots[page++ % shortShots.length]!;
+      return { caption, visualSpec: spec && count > 1 ? { ...spec, framing } : spec };
+    });
+  });
+}
+
+function orderedUnits(transcript: string): string[] {
   const sentences = transcript.split(/(?<=[.!?])\s+|(?<=[।॥])\s*|(?:\r?\n)+/u);
   const units = (
-    sentences.filter((unit) => unit.trim()).length < 4
+    sentences.filter((unit) => unit.trim()).length < MIN_STORY_SCENES
       ? sentences.flatMap((unit) =>
           unit.split(/(?<=[,;])\s+|\s+(?=(?:then\b|फिर\s|इसके बाद\s|ನಂತರ\s))/iu),
         )
@@ -141,23 +236,41 @@ export function splitLocalStoryBeats(transcript: string): string[] | undefined {
   )
     .map((unit) => unit.trim())
     .filter(Boolean);
-  if (units.length < 4) return undefined;
+  // Keep supporting descriptions with their action when only the combination
+  // provides a complete local illustration.
+  const beats: string[] = [];
+  for (const unit of units) {
+    const last = beats.at(-1);
+    if (
+      last &&
+      last.length < 400 &&
+      !localVisualSpec(unit) &&
+      localVisualSpec(last + " " + unit) &&
+      (!localVisualSpec(last) || /^(her |his |its |\u0909\u0938\u0915)/iu.test(unit))
+    ) {
+      beats[beats.length - 1] += " " + unit;
+    } else beats.push(unit);
+  }
+  if (beats.length <= MAX_STORY_SCENES) return beats;
+  const count = MAX_STORY_SCENES;
   if (units.length > 48)
-    return Array.from({ length: 4 }, (_, index) =>
+    return Array.from({ length: count }, (_, index) =>
       units
-        .slice(Math.floor((index * units.length) / 4), Math.floor(((index + 1) * units.length) / 4))
+        .slice(
+          Math.floor((index * units.length) / count),
+          Math.floor(((index + 1) * units.length) / count),
+        )
         .join(" "),
     );
-  if (units.length === 4) return units;
-  const target = transcript.length / 4;
+  const target = transcript.length / count;
   type Partition = { score: number; beats: string[] };
   let previous = new Map<number, Partition>([[0, { score: 0, beats: [] }]]);
   const drawable = units.map((unit) => Boolean(localVisualSpec(unit)));
-  for (let page = 1; page <= 4; page++) {
+  for (let page = 1; page <= count; page++) {
     const next = new Map<number, Partition>();
     for (const [from, partition] of previous) {
       let independent = 0;
-      for (let to = from + 1; to <= units.length - (4 - page); to++) {
+      for (let to = from + 1; to <= units.length - (count - page); to++) {
         if (drawable[to - 1]) independent++;
         const beat = units.slice(from, to).join(" ");
         const visual = independent <= 1 && Boolean(localVisualSpec(beat));
@@ -172,19 +285,29 @@ export function splitLocalStoryBeats(transcript: string): string[] | undefined {
     }
     previous = next;
   }
-  return previous.get(units.length)?.beats;
+  return previous.get(units.length)!.beats;
 }
 
 // Local recognition never invents appearance. Carry an explicit hair detail
 // across scenes only when every recognized description agrees.
-export function buildLocalCharacterBible(scenes: readonly { visualSpec?: SceneVisualSpec | undefined }[]) {
-  const known = [["rapunzel", "Rapunzel"], ["cinderella", "Cinderella"], ["prince", "The prince"]] as const;
+export function buildLocalCharacterBible(
+  scenes: readonly { visualSpec?: SceneVisualSpec | undefined }[],
+) {
+  const known = [
+    ["rapunzel", "Rapunzel"],
+    ["cinderella", "Cinderella"],
+    ["prince", "The prince"],
+  ] as const;
   return known.flatMap(([id, description]): StoryCharacter[] => {
     const appearing = scenes.filter(({ visualSpec }) => localCharacterVisible(id, visualSpec));
     if (!appearing.length) return [];
-    const hair = new Set(appearing.flatMap(({ visualSpec }) =>
-      id === "rapunzel" ? (visualSpec?.objects ?? []).filter((object) => /\bhair\b/i.test(object)) : [],
-    ));
+    const hair = new Set(
+      appearing.flatMap(({ visualSpec }) =>
+        id === "rapunzel"
+          ? (visualSpec?.objects ?? []).filter((object) => /\bhair\b/i.test(object))
+          : [],
+      ),
+    );
     const onlyHair = hair.size === 1 ? [...hair][0] : undefined;
     return [{ id, description, ...(onlyHair ? { hair: onlyHair } : {}) }];
   });
@@ -197,10 +320,14 @@ function localCharacterVisible(id: string, spec?: SceneVisualSpec) {
   return id === "prince" && /\bthe prince\b/i.test(spec.cast);
 }
 
-export function scopeLocalCharacters(spec: SceneVisualSpec, bible: StoryCharacter[]): SceneVisualSpec {
+export function scopeLocalCharacters(
+  spec: SceneVisualSpec,
+  bible: StoryCharacter[],
+): SceneVisualSpec {
   return {
     ...spec,
-    visibleCharacterIds: bible.filter((character) => localCharacterVisible(character.id, spec))
+    visibleCharacterIds: bible
+      .filter((character) => localCharacterVisible(character.id, spec))
       .map((character) => character.id),
   };
 }
