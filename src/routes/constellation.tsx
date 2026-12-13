@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowRight, Play, Sparkles, X } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useState } from "react";
 import { BottomNav, StorybookShell } from "@/components/StorybookChrome";
 import {
@@ -31,6 +31,7 @@ export const Route = createFileRoute("/constellation")({
 
 function ConstellationScreen() {
   const [selectedNode, setSelectedNode] = useState<ConstellationNode | null>(null);
+  const reduceMotion = useReducedMotion();
 
   const nodeMap = new Map(CONSTELLATION_NODES.map((n) => [n.id, n]));
 
@@ -67,6 +68,30 @@ function ConstellationScreen() {
 
         {/* Interactive Star Map */}
         <main className="relative z-10 my-2 flex-1 min-h-[430px] w-full">
+          {/* Watercolor starlight: three brief twinkles on entrance, never an endless loop. */}
+          {!reduceMotion && (
+            <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+              {[
+                { left: "16%", top: "14%", delay: 0.2 },
+                { left: "83%", top: "30%", delay: 0.7 },
+                { left: "67%", top: "80%", delay: 1.1 },
+              ].map((star) => (
+                <motion.span
+                  key={star.left}
+                  className="absolute h-1.5 w-1.5 rounded-full bg-[#f7e4af]"
+                  style={{
+                    left: star.left,
+                    top: star.top,
+                    boxShadow: "0 0 13px 4px rgba(247,228,175,0.48)",
+                  }}
+                  initial={{ opacity: 0, scale: 0.4 }}
+                  animate={{ opacity: [0, 0.85, 0], scale: [0.4, 1.3, 0.6] }}
+                  transition={{ delay: star.delay, duration: 1.7, ease: "easeInOut" }}
+                />
+              ))}
+            </div>
+          )}
+
           {/* Constellation connecting lines */}
           <svg
             viewBox="0 0 100 100"
@@ -102,12 +127,12 @@ function ConstellationScreen() {
                 key={node.id}
                 type="button"
                 onClick={() => setSelectedNode(node)}
-                initial={{ opacity: 0, scale: 0.85 }}
-                animate={{ opacity: 1, scale: isSelected ? 1.12 : 1 }}
-                transition={{ delay: index * 0.08, duration: 0.45 }}
+                initial={reduceMotion ? false : { opacity: 0, scale: 0.85 }}
+                animate={{ opacity: 1, scale: isSelected ? 1.08 : 1 }}
+                transition={{ delay: reduceMotion ? 0 : index * 0.08, duration: reduceMotion ? 0 : 0.38 }}
                 style={{ left: `${node.x}%`, top: `${node.y}%` }}
                 aria-label={`${node.label} by ${node.storyteller}, ${node.year}`}
-                className="group absolute -translate-x-1/2 -translate-y-1/2 focus:outline-none"
+                className="group absolute -translate-x-1/2 -translate-y-1/2 rounded-full focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-mustard"
               >
                 <span
                   className={`relative block h-16 w-16 overflow-hidden rounded-full border-2 transition-all sm:h-[70px] sm:w-[70px] ${
@@ -134,9 +159,10 @@ function ConstellationScreen() {
         <AnimatePresence>
           {selectedNode && (
             <motion.div
-              initial={{ opacity: 0, y: 16 }}
+              initial={reduceMotion ? false : { opacity: 0, y: 16 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 12 }}
+              exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: 12 }}
+              transition={{ duration: reduceMotion ? 0 : 0.28 }}
               className="relative z-20 mx-4 mb-3 rounded-2xl border border-mustard/50 bg-parchment p-4 text-ink shadow-xl"
             >
               <div className="flex items-start justify-between gap-2">
